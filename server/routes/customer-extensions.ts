@@ -1,6 +1,6 @@
 import { Router } from "express"
 import { z } from "zod"
-import { computeAuthoritativeQuote } from "../catalog/authoritative.ts"
+import { computeAuthoritativeQuote, getOfficialCatalogBundle } from "../catalog/authoritative.ts"
 import { config } from "../config.ts"
 import { getPool } from "../db/pool.ts"
 import { validateCouponForOrder } from "../lib/coupons.ts"
@@ -59,12 +59,30 @@ customerExtRouter.post("/coupons/validate", couponValidateLimiter, async (req, r
 
   let live
   try {
-    const sel: Record<string, unknown> = { planId: parsed.data.planId }
-    if (parsed.data.cycle) sel.cycle = parsed.data.cycle
-    if (parsed.data.tier) sel.tier = parsed.data.tier
-    if (parsed.data.ramGb) sel.ramGb = parsed.data.ramGb
-    if (parsed.data.hours) sel.hours = parsed.data.hours
-    live = computeAuthoritativeQuote(sel as never, parsed.data.location)
+    const bundle = getOfficialCatalogBundle()
+    const planId = parsed.data.planId
+    let sel: Record<string, unknown>
+    const mc = bundle.minecraftPlans.find((p) => p.id === planId)
+    const lab = bundle.hourlyLabPresets.find((p) => p.id === planId)
+    const bot = bundle.discordBotPlans.find((p) => p.id === planId)
+    let gamePlan = null
+    for (const g of bundle.games) {
+      const p = g.plans.find((x) => x.id === planId)
+      if (p) { gamePlan = { game: g, plan: p }; break }
+    }
+    if (mc) {
+      sel = { kind: "minecraft", planId: mc.id, tier: mc.tier, ramGb: mc.ramGb, cycle: parsed.data.cycle ?? "monthly" }
+    } else if (lab || planId.startsWith("mc-lab-")) {
+      sel = { kind: "hourly-lab", planId, tier: parsed.data.tier ?? lab?.tier ?? "budget", ramGb: parsed.data.ramGb ?? lab?.ramGb ?? 2, hours: parsed.data.hours ?? 1 }
+    } else if (bot) {
+      sel = { kind: "discord-bot", planId: bot.id, cycle: parsed.data.cycle ?? "monthly" }
+    } else if (gamePlan) {
+      sel = { kind: "game", gameSlug: gamePlan.game.slug, planId: gamePlan.plan.id, cycle: parsed.data.cycle ?? "monthly" }
+    } else {
+      res.status(400).json({ error: "Plan not eligible for coupons." })
+      return
+    }
+    live = computeAuthoritativeQuote(sel, parsed.data.location)
   } catch {
     res.status(400).json({ error: "Invalid plan selection for coupon check." })
     return
