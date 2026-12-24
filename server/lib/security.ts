@@ -80,21 +80,31 @@ export function getUserAgent(req: { headers: Record<string, string | string[] | 
 export async function recordAuditLog(params: {
   userId?: string | null
   eventType: string
+  requestId?: string | null
   ipAddress?: string | null
   userAgent?: string | null
   metadata?: Record<string, unknown>
 }): Promise<void> {
   try {
+    const safeMeta: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(params.metadata ?? {})) {
+      if (/password|token|secret|authorization|cookie|reseturl|reset_url/i.test(k)) {
+        safeMeta[k] = "[REDACTED]"
+      } else {
+        safeMeta[k] = v
+      }
+    }
     await getPool().query(
-      `INSERT INTO "security_audit_logs" ("id", "user_id", "event_type", "ip_address", "user_agent", "metadata")
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+      `INSERT INTO "security_audit_logs" ("id", "user_id", "event_type", "request_id", "ip_address", "user_agent", "metadata")
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
       [
         generateId(),
         params.userId ?? null,
         params.eventType,
+        params.requestId ?? null,
         params.ipAddress ?? null,
         params.userAgent ?? null,
-        JSON.stringify(params.metadata ?? {}),
+        JSON.stringify(safeMeta),
       ]
     )
   } catch (err) {

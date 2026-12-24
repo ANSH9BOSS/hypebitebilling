@@ -55,40 +55,42 @@ export interface ProfileCompletion {
   missingFields: string[]
 }
 
-export const profileUpdateSchema = z.object({
-  firstName: z.string().trim().max(80).default(""),
-  lastName: z.string().trim().max(80).default(""),
-  phoneCountryCode: z
-    .string()
-    .trim()
-    .regex(/^\+\d{1,4}$/, "Use a valid country code like +91.")
-    .default("+91"),
-  phoneNumber: z
-    .string()
-    .trim()
-    .max(20)
-    .refine((v) => v === "" || /^[0-9\s\-()]{6,20}$/.test(v), "Enter a valid phone number.")
-    .default(""),
-  companyName: z.string().trim().max(120).default(""),
-  taxId: z.string().trim().max(40).default(""),
-  addressLine1: z.string().trim().max(160).default(""),
-  addressLine2: z.string().trim().max(160).default(""),
-  city: z.string().trim().max(80).default(""),
-  stateRegion: z.string().trim().max(80).default(""),
-  postalCode: z
-    .string()
-    .trim()
-    .max(20)
-    .refine((v) => v === "" || /^[A-Za-z0-9\s\-]{3,20}$/.test(v), "Enter a valid postal code.")
-    .default(""),
-  country: z.string().trim().min(2, "Select or enter a country.").max(80).default("India"),
-  themePreference: z.enum(["obsidian", "porcelain", "system"]).default("obsidian"),
-  language: z.enum(["en"]).default("en"),
-  billingContactPreference: z.enum(["account_email", "discord_and_email"]).default("account_email"),
-  notifyProductUpdates: z.boolean().default(true),
-  notifySupportUpdates: z.boolean().default(true),
-  notifyMarketing: z.boolean().default(false),
-})
+export const profileUpdateSchema = z
+  .object({
+    firstName: z.string().trim().max(80).default(""),
+    lastName: z.string().trim().max(80).default(""),
+    phoneCountryCode: z
+      .string()
+      .trim()
+      .regex(/^\+\d{1,4}$/, "Use a valid country code like +91.")
+      .default("+91"),
+    phoneNumber: z
+      .string()
+      .trim()
+      .max(20)
+      .refine((v) => v === "" || /^[0-9\s\-()]{6,20}$/.test(v), "Enter a valid phone number.")
+      .default(""),
+    companyName: z.string().trim().max(120).default(""),
+    taxId: z.string().trim().max(40).default(""),
+    addressLine1: z.string().trim().max(160).default(""),
+    addressLine2: z.string().trim().max(160).default(""),
+    city: z.string().trim().max(80).default(""),
+    stateRegion: z.string().trim().max(80).default(""),
+    postalCode: z
+      .string()
+      .trim()
+      .max(20)
+      .refine((v) => v === "" || /^[A-Za-z0-9\s\-]{3,20}$/.test(v), "Enter a valid postal code.")
+      .default(""),
+    country: z.string().trim().min(2, "Select or enter a country.").max(80).default("India"),
+    themePreference: z.enum(["obsidian", "porcelain", "system"]).default("obsidian"),
+    language: z.enum(["en"]).default("en"),
+    billingContactPreference: z.enum(["account_email", "discord_and_email"]).default("account_email"),
+    notifyProductUpdates: z.boolean().default(true),
+    notifySupportUpdates: z.boolean().default(true),
+    notifyMarketing: z.boolean().default(false),
+  })
+  .strict()
 
 export function defaultUserProfile(userName?: string): UserProfileData {
   const parts = (userName ?? "").trim().split(/\s+/).filter(Boolean)

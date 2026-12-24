@@ -244,7 +244,26 @@ export function ProfilePage({
         fieldErrors?: Record<string, string>
       }>("/api/account/profile", {
         method: "PUT",
-        body: JSON.stringify(draft),
+        body: JSON.stringify({
+          firstName: draft.firstName,
+          lastName: draft.lastName,
+          phoneCountryCode: draft.phoneCountryCode,
+          phoneNumber: draft.phoneNumber,
+          companyName: draft.companyName,
+          taxId: draft.taxId,
+          addressLine1: draft.addressLine1,
+          addressLine2: draft.addressLine2,
+          city: draft.city,
+          stateRegion: draft.stateRegion,
+          postalCode: draft.postalCode,
+          country: draft.country,
+          themePreference: draft.themePreference,
+          language: draft.language,
+          billingContactPreference: draft.billingContactPreference,
+          notifyProductUpdates: draft.notifyProductUpdates,
+          notifySupportUpdates: draft.notifySupportUpdates,
+          notifyMarketing: draft.notifyMarketing,
+        }),
       })
       if (!res.ok) {
         if (res.data.fieldErrors) setFieldErrors(res.data.fieldErrors)

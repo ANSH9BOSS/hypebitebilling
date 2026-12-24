@@ -147,7 +147,7 @@ export function AccountSecurityView({
         setNotice(
           res.data.discordBotConfigured
             ? "Welcome DM queued for retry."
-            : "Queued — note that DISCORD_BOT_TOKEN is not configured yet on this server."
+            : "Queued — Discord DM delivery is not enabled yet on this server."
         )
         await load()
       }

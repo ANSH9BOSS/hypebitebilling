@@ -4,12 +4,13 @@ import { fileURLToPath } from "node:url"
 import { toNodeHandler } from "better-auth/node"
 import cors from "cors"
 import express from "express"
-import { rateLimit } from "express-rate-limit"
 import helmet from "helmet"
 import { auth } from "./auth.ts"
 import { config } from "./config.ts"
 import { getPool } from "./db/pool.ts"
+import { attachRequestId, csrfOriginGuard, noStoreApiCache, pgRateLimit, redactSensitive } from "./middleware/security.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
+import { apiV1Router } from "./routes/api-v1.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
 import { profileRouter } from "./routes/profile.ts"
 import { protectedRouter } from "./routes/protected.ts"
@@ -17,10 +18,11 @@ import { storefrontRouter } from "./routes/storefront.ts"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
+const BLOCKED_STATIC_RE = /^\/(\.env|\.git|server|scripts|dist-server|node_modules|backups|docker-compose|Dockerfile)/i
+
 export function createApp() {
   const app = express()
 
-  // Respect reverse proxy (nginx/Caddy/Cloudflare) for secure cookies, protocol & client IP rate limiting
   if (config.TRUST_PROXY === "true") {
     app.set("trust proxy", true)
   } else if (config.TRUST_PROXY === "false") {
@@ -32,17 +34,21 @@ export function createApp() {
 
   app.disable("x-powered-by")
 
+  app.use(attachRequestId)
+
   app.use(
     helmet({
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
           styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
           fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
-          imgSrc: ["'self'", "data:", "https://cdn.discordapp.com"],
+          imgSrc: ["'self'", "data:", "blob:", "https://cdn.discordapp.com"],
           connectSrc: ["'self'"],
+          workerSrc: ["'self'", "blob:"],
           frameAncestors: ["'none'"],
+          objectSrc: ["'none'"],
           baseUri: ["'self'"],
           formAction: ["'self'", "https://discord.com"],
         },
@@ -65,7 +71,20 @@ export function createApp() {
     })
   )
 
-  // Health check (never exposes secrets)
+  // Block sensitive paths from ever being served as static files or falling through to SPA
+  app.use((req, res, next) => {
+    if (BLOCKED_STATIC_RE.test(req.path)) {
+      res.status(404).end()
+      return
+    }
+    next()
+  })
+
+  // Apply cache prevention & CSRF guard across all /api routes
+  app.use("/api", noStoreApiCache)
+  app.use("/api", csrfOriginGuard)
+
+  // Minimal public health endpoint (keeps detailed diagnostics private)
   app.get("/api/health", async (_req, res) => {
     let dbOk = false
     try {
@@ -74,34 +93,17 @@ export function createApp() {
     } catch {
       dbOk = false
     }
-    res.status(dbOk ? 200 : 503).json({
-      ok: dbOk,
-      service: "hypebite-billing-auth",
-      database: dbOk ? "connected" : "unavailable",
-      canonicalUrl: config.canonicalAppUrl,
-      providers: {
-        discordOAuth: config.discordOAuthConfigured,
-        discordBot: config.discordBotConfigured,
-        email: config.emailConfigured,
-      },
-    })
+    res.status(dbOk ? 200 : 503).json({ ok: dbOk })
   })
 
-  // General API rate limit
-  const apiLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    max: 120,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: "Too many requests. Please slow down.", code: "RATE_LIMITED" },
-  })
-  app.use("/api", apiLimiter)
+  // Multi-process PostgreSQL-backed general API rate limiter
+  app.use("/api", pgRateLimit({ name: "api_global", windowSeconds: 60, max: 180 }))
 
-  // Custom endpoints mounted BEFORE Better Auth catch-all (with explicit JSON parsing only where needed)
+  // Custom endpoints mounted BEFORE Better Auth catch-all
   app.get("/api/auth/me", getMeHandler)
   app.get(
     "/api/auth/callback/discord",
-    rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false }),
+    pgRateLimit({ name: "discord_callback", windowSeconds: 60, max: 30 }),
     discordCallbackHandler
   )
   app.use("/api/auth/discord", express.json({ limit: "32kb" }), discordRouter)
@@ -109,17 +111,18 @@ export function createApp() {
   // Better Auth catch-all MUST be mounted before global express.json()
   app.all("/api/auth/*", toNodeHandler(auth))
 
-  // JSON parsing for our custom API routes
+  // Strict JSON body size cap for all remaining API routes
   app.use("/api", express.json({ limit: "64kb" }))
 
   app.use("/api/account", accountRouter)
   app.use("/api/account", profileRouter)
   app.use("/api/storefront", storefrontRouter)
+  app.use("/api", apiV1Router)
   app.use("/api", protectedRouter)
 
   // Unknown API routes return JSON 404 (never fall through to SPA HTML)
-  app.use("/api", (_req, res) => {
-    res.status(404).json({ error: "API route not found.", code: "NOT_FOUND" })
+  app.use("/api", (req, res) => {
+    res.status(404).json({ error: "API route not found.", code: "NOT_FOUND", requestId: req.requestId })
   })
 
   // Serve built Vite SPA in production
@@ -133,28 +136,34 @@ export function createApp() {
     app.use(
       express.static(distDir, {
         index: false,
+        dotfiles: "ignore",
         maxAge: "7d",
         setHeaders: (res, filePath) => {
           if (filePath.endsWith("index.html")) {
-            res.setHeader("Cache-Control", "no-cache")
+            res.setHeader("Cache-Control", "no-store")
           }
         },
       })
     )
     app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store")
       res.sendFile(path.join(distDir, "index.html"))
     })
   }
 
-  // Error handler (never leak stack traces or secrets)
-  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  // Error handler (redacts secrets & avoids leaking stack traces)
+  app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err.message === "Origin not allowed by CORS") {
-      res.status(403).json({ error: "Origin not allowed.", code: "CORS_FORBIDDEN" })
+      res.status(403).json({ error: "Origin not allowed.", code: "CORS_FORBIDDEN", requestId: req.requestId })
       return
     }
-    console.error("[server] Unhandled error:", err.message)
+    if ((err as { type?: string }).type === "entity.parse.failed") {
+      res.status(400).json({ error: "Invalid JSON payload.", code: "INVALID_JSON", requestId: req.requestId })
+      return
+    }
+    console.error("[server] Unhandled error:", req.requestId, redactSensitive(err.message))
     if (!res.headersSent) {
-      res.status(500).json({ error: "Internal server error.", code: "INTERNAL_ERROR" })
+      res.status(500).json({ error: "Internal server error.", code: "INTERNAL_ERROR", requestId: req.requestId })
     }
   })
 
