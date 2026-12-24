@@ -138,6 +138,8 @@ export function CheckoutPage({
   const submitLockRef = React.useRef(false)
 
   React.useEffect(() => {
+    // The parent clears the selection after issuing an invoice. Keep its receipt visible.
+    if (!order?.planId) return
     idempotencyKeyRef.current = createIdempotencyKey()
     setReceipt(null)
     setSubmitError(null)
