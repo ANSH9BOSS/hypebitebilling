@@ -108,11 +108,15 @@ export async function sendDiscordDm(
 
     const dmChannel = (await dmRes.json()) as { id: string }
 
-    // Step 2: Send message
+    // Step 2: Send message (always disable unintended mentions defensively)
+    const bodyPayload: DiscordEmbedPayload = {
+      ...payload,
+      allowed_mentions: { parse: [] },
+    }
     const msgRes = await fetchFn(`${apiBaseUrl}/channels/${encodeURIComponent(dmChannel.id)}/messages`, {
       method: "POST",
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(bodyPayload),
       signal: AbortSignal.timeout(10_000),
     })
 

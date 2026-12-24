@@ -1,76 +1,335 @@
-import { config } from "../config.ts"
+import {
+  BRAND,
+  DISCORD_LIMITS,
+  EMAIL_PALETTE,
+  TONE_STYLES,
+  billingUrl,
+  escapeHtml,
+  formatDateOnly,
+  formatExpiryLabel,
+  formatInr,
+  formatUtcTimestamp,
+  getLogoUrl,
+  neutralizeDiscordMentions,
+  pickText,
+  safeDiscordFieldValue,
+  sanitizeHeaderText,
+  sanitizeHttpUrl,
+  truncate,
+  type NotificationTone,
+} from "./design.ts"
 
 export type NotificationDomain = "auth" | "billing" | "hosting" | "support"
 export type NotificationChannel = "discord_dm" | "email"
 
+export interface DiscordEmbedField {
+  name: string
+  value: string
+  inline?: boolean
+}
+
+export interface DiscordLinkButtonComponent {
+  type: 1
+  components: Array<{
+    type: 2
+    style: 5
+    label: string
+    url: string
+  }>
+}
+
 export interface DiscordEmbedPayload {
   content?: string
+  allowed_mentions: { parse: [] }
   embeds: Array<{
     title: string
     description: string
     color: number
-    fields?: Array<{ name: string; value: string; inline?: boolean }>
+    thumbnail?: { url: string }
+    fields?: DiscordEmbedField[]
     footer?: { text: string }
     timestamp?: string
   }>
+  components?: DiscordLinkButtonComponent[]
 }
 
 export interface EmailMessagePayload {
   subject: string
+  preheader: string
   text: string
   html: string
 }
 
-const AMBER_HEX = 0xf59e0b
-const GREEN_HEX = 0x4ade80
-const RED_HEX = 0xef6a5e
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;")
+interface SummaryRow {
+  label: string
+  value: string
+  monospace?: boolean
 }
 
-function formatTime(iso?: unknown): string {
-  const date = typeof iso === "string" ? new Date(iso) : new Date()
-  if (Number.isNaN(date.getTime())) return new Date().toUTCString()
-  return date.toUTCString()
+interface EmailLayoutOptions {
+  tone: NotificationTone
+  statusLabel?: string
+  preheader: string
+  heading: string
+  greeting?: string
+  paragraphs: string[]
+  notice?: {
+    tone: NotificationTone
+    text: string
+  }
+  rows?: SummaryRow[]
+  cta?: {
+    label: string
+    url: string
+    showCopyLink?: boolean
+  }
+  footerNote?: string
+  supportEmail?: string
 }
 
-function wrapEmailHtml(title: string, bodyHtml: string, cta?: { label: string; url: string }): string {
-  const buttonHtml = cta
-    ? `<div style="margin:24px 0 8px;">
-         <a href="${escapeHtml(cta.url)}" style="display:inline-block;background:#f59e0b;color:#14110b;font-weight:600;text-decoration:none;padding:12px 22px;border-radius:10px;font-size:15px;">
-           ${escapeHtml(cta.label)}
-         </a>
-       </div>
-       <p style="margin:12px 0 0;font-size:12px;color:#a49f95;word-break:break-all;">
-         Or copy this link: <a href="${escapeHtml(cta.url)}" style="color:#fbbf24;">${escapeHtml(cta.url)}</a>
-       </p>`
+function buildDiscordEmbed(options: {
+  tone: NotificationTone
+  title: string
+  description: string
+  fields?: DiscordEmbedField[]
+  footerText?: string
+  timestamp: string
+  action?: { label: string; url: string }
+  includeThumbnail?: boolean
+}): DiscordEmbedPayload {
+  const toneStyle = TONE_STYLES[options.tone]
+  const safeFields = (options.fields ?? [])
+    .filter((field) => field.name.trim().length > 0 && field.value.trim().length > 0)
+    .slice(0, DISCORD_LIMITS.fields)
+    .map((field) => ({
+      name: truncate(field.name, DISCORD_LIMITS.fieldName, "Detail"),
+      value: safeDiscordFieldValue(field.value, "—"),
+      ...(typeof field.inline === "boolean" ? { inline: field.inline } : {}),
+    }))
+
+  const safeAction =
+    options.action && options.action.url.length <= DISCORD_LIMITS.buttonUrl
+      ? {
+          label: truncate(options.action.label, DISCORD_LIMITS.buttonLabel, "Open HypeBite"),
+          url: sanitizeHttpUrl(options.action.url, billingUrl("/dashboard")),
+        }
+      : undefined
+
+  // Include a readable fallback link inside the embed description when an action exists.
+  const actionLine = safeAction ? `\n\n${safeAction.label}: [${safeAction.url}](${safeAction.url})` : ""
+  const description = truncate(
+    neutralizeDiscordMentions(options.description + actionLine),
+    DISCORD_LIMITS.description,
+    "Open your HypeBite account for details."
+  )
+
+  const payload: DiscordEmbedPayload = {
+    allowed_mentions: { parse: [] },
+    embeds: [
+      {
+        title: truncate(neutralizeDiscordMentions(options.title), DISCORD_LIMITS.title, BRAND.name),
+        description,
+        color: toneStyle.discordColor,
+        ...(options.includeThumbnail === false ? {} : { thumbnail: { url: getLogoUrl() } }),
+        ...(safeFields.length > 0 ? { fields: safeFields } : {}),
+        footer: {
+          text: truncate(options.footerText ?? BRAND.name, DISCORD_LIMITS.footerText, BRAND.name),
+        },
+        timestamp: options.timestamp,
+      },
+    ],
+  }
+
+  if (safeAction) {
+    payload.components = [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 5,
+            label: safeAction.label,
+            url: safeAction.url,
+          },
+        ],
+      },
+    ]
+  }
+
+  return payload
+}
+
+function buildEmailHtml(options: EmailLayoutOptions): string {
+  const toneStyle = TONE_STYLES[options.tone]
+  const light = EMAIL_PALETTE.light
+  const dark = EMAIL_PALETTE.dark
+  const logoUrl = getLogoUrl()
+  const securityUrl = billingUrl("/account/security")
+  const supportEmail = options.supportEmail ?? BRAND.supportEmail
+  const safePreheader = escapeHtml(truncate(options.preheader, 180, options.heading))
+  const preheaderPad = "&nbsp;&zwnj;".repeat(28)
+
+  const statusBadgeHtml = options.statusLabel
+    ? `<div style="margin:0 0 14px;">
+         <span class="hb-badge hb-badge-${options.tone}" style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;background-color:${toneStyle.badgeBgLight};color:${toneStyle.badgeTextLight};border:1px solid ${toneStyle.badgeBorderLight};">
+           ${escapeHtml(options.statusLabel)}
+         </span>
+       </div>`
+    : ""
+
+  const greetingHtml = options.greeting
+    ? `<p class="hb-body" style="margin:0 0 12px;font-size:15px;line-height:1.6;color:${light.body};">${escapeHtml(options.greeting)}</p>`
+    : ""
+
+  const paragraphsHtml = options.paragraphs
+    .filter((p) => p.trim().length > 0)
+    .map(
+      (p) =>
+        `<p class="hb-body" style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${light.body};">${escapeHtml(p)}</p>`
+    )
+    .join("")
+
+  const noticeHtml = options.notice
+    ? (() => {
+        const ns = TONE_STYLES[options.notice.tone]
+        return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0 18px;border-collapse:collapse;">
+          <tr>
+            <td class="hb-notice-${options.notice.tone}" style="padding:12px 14px;border-radius:10px;background-color:${ns.badgeBgLight};border:1px solid ${ns.badgeBorderLight};color:${ns.badgeTextLight};font-size:13.5px;line-height:1.5;">
+              ${escapeHtml(options.notice.text)}
+            </td>
+          </tr>
+        </table>`
+      })()
+    : ""
+
+  const rowsHtml =
+    options.rows && options.rows.length > 0
+      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" class="hb-panel" style="margin:18px 0 20px;border-collapse:separate;border-spacing:0;background-color:${light.panelBg};border:1px solid ${light.panelBorder};border-radius:12px;">
+          ${options.rows
+            .map((row, idx) => {
+              const borderStyle =
+                idx === 0 ? "" : `border-top:1px solid ${light.panelBorder};`
+              const fontFamily = row.monospace
+                ? "ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace"
+                : "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+              return `<tr>
+                <td class="hb-row-label${idx > 0 ? " hb-row-divider" : ""}" style="padding:11px 16px;font-size:13px;line-height:1.4;color:${light.muted};${borderStyle}vertical-align:top;width:42%;">${escapeHtml(row.label)}</td>
+                <td class="hb-row-value${idx > 0 ? " hb-row-divider" : ""}" style="padding:11px 16px;font-size:13.5px;line-height:1.4;font-weight:600;color:${light.heading};font-family:${fontFamily};text-align:right;word-break:break-word;${borderStyle}vertical-align:top;">${escapeHtml(row.value)}</td>
+              </tr>`
+            })
+            .join("")}
+        </table>`
+      : ""
+
+  const ctaHtml = options.cta
+    ? (() => {
+        const safeUrl = sanitizeHttpUrl(options.cta.url, billingUrl("/dashboard"))
+        const btnBg =
+          options.tone === "danger" || options.tone === "success"
+            ? options.tone === "danger"
+              ? "#dc2626"
+              : "#15803d"
+            : light.buttonBg
+        const btnText = "#ffffff"
+        const btnClass =
+          options.tone === "danger" || options.tone === "success"
+            ? "hb-btn-accent"
+            : "hb-btn"
+        const copyLinkHtml = options.cta.showCopyLink
+          ? `<p class="hb-muted" style="margin:14px 0 0;font-size:12px;line-height:1.5;color:${light.muted};word-break:break-all;">
+               If the button does not work, copy and paste this link into your browser:<br />
+               <a href="${escapeHtml(safeUrl)}" class="hb-link" style="color:${light.link};text-decoration:underline;word-break:break-all;">${escapeHtml(safeUrl)}</a>
+             </p>`
+          : ""
+        return `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:22px 0 4px;">
+          <tr>
+            <td style="border-radius:10px;background-color:${btnBg};" class="${btnClass}">
+              <a href="${escapeHtml(safeUrl)}" class="${btnClass}-link" style="display:inline-block;padding:12px 22px;font-size:14.5px;font-weight:600;line-height:1.2;color:${btnText};text-decoration:none;border-radius:10px;">
+                ${escapeHtml(options.cta.label)}
+              </a>
+            </td>
+          </tr>
+        </table>${copyLinkHtml}`
+      })()
+    : ""
+
+  const footerNoteHtml = options.footerNote
+    ? `<p class="hb-subtle" style="margin:18px 0 0;font-size:12.5px;line-height:1.5;color:${light.subtle};">${escapeHtml(options.footerNote)}</p>`
     : ""
 
   return `<!doctype html>
 <html lang="en">
-  <body style="margin:0;padding:0;background:#121210;color:#f4f2ed;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#121210;padding:32px 16px;">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="supported-color-schemes" content="light dark" />
+    <title>${escapeHtml(options.heading)}</title>
+    <style>
+      @media only screen and (max-width: 600px) {
+        .hb-outer { padding: 16px 10px !important; }
+        .hb-card-cell { padding: 24px 20px !important; }
+        .hb-h1 { font-size: 20px !important; }
+        .hb-row-label, .hb-row-value { padding: 10px 12px !important; font-size: 13px !important; }
+      }
+      @media (prefers-color-scheme: dark) {
+        body, .hb-outer { background-color: ${dark.outerBg} !important; color: ${dark.body} !important; }
+        .hb-card { background-color: ${dark.cardBg} !important; border-color: ${dark.cardBorder} !important; }
+        .hb-wordmark { color: ${dark.heading} !important; }
+        .hb-h1, .hb-row-value { color: ${dark.heading} !important; }
+        .hb-body { color: ${dark.body} !important; }
+        .hb-muted { color: ${dark.muted} !important; }
+        .hb-subtle { color: ${dark.subtle} !important; }
+        .hb-link { color: ${dark.link} !important; }
+        .hb-panel { background-color: ${dark.panelBg} !important; border-color: ${dark.panelBorder} !important; }
+        .hb-row-label { color: ${dark.muted} !important; }
+        .hb-row-divider { border-top-color: ${dark.panelBorder} !important; }
+        .hb-hr { border-top-color: ${dark.divider} !important; }
+        .hb-btn { background-color: ${dark.buttonBg} !important; }
+        .hb-btn-link { color: ${dark.buttonText} !important; }
+        .hb-badge-neutral { background-color: ${TONE_STYLES.neutral.badgeBgDark} !important; color: ${TONE_STYLES.neutral.badgeTextDark} !important; border-color: ${TONE_STYLES.neutral.badgeBorderDark} !important; }
+        .hb-badge-success, .hb-notice-success { background-color: ${TONE_STYLES.success.badgeBgDark} !important; color: ${TONE_STYLES.success.badgeTextDark} !important; border-color: ${TONE_STYLES.success.badgeBorderDark} !important; }
+        .hb-badge-warning, .hb-notice-warning { background-color: ${TONE_STYLES.warning.badgeBgDark} !important; color: ${TONE_STYLES.warning.badgeTextDark} !important; border-color: ${TONE_STYLES.warning.badgeBorderDark} !important; }
+        .hb-badge-danger, .hb-notice-danger { background-color: ${TONE_STYLES.danger.badgeBgDark} !important; color: ${TONE_STYLES.danger.badgeTextDark} !important; border-color: ${TONE_STYLES.danger.badgeBorderDark} !important; }
+        .hb-badge-info, .hb-notice-info { background-color: ${TONE_STYLES.info.badgeBgDark} !important; color: ${TONE_STYLES.info.badgeTextDark} !important; border-color: ${TONE_STYLES.info.badgeBorderDark} !important; }
+      }
+    </style>
+  </head>
+  <body style="margin:0;padding:0;background-color:${light.outerBg};color:${light.body};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${safePreheader}${preheaderPad}</div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" class="hb-outer" style="background-color:${light.outerBg};padding:32px 16px;">
       <tr>
         <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background:#191816;border:1px solid #2e2b26;border-radius:18px;padding:32px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" class="hb-card" style="max-width:560px;width:100%;background-color:${light.cardBg};border:1px solid ${light.cardBorder};border-radius:14px;overflow:hidden;">
             <tr>
-              <td>
-                <div style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#f4f2ed;margin-bottom:20px;">
-                  <img src="${escapeHtml(config.canonicalAppUrl)}/hypebite-logo.png" alt="HypeBite Hosting" width="28" height="28" style="display:inline-block;vertical-align:middle;margin-right:8px;" />
-                  <span style="vertical-align:middle;">HypeBite <span style="color:#a49f95;font-weight:500;">Hosting</span></span>
-                </div>
-                <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#f4f2ed;">${escapeHtml(title)}</h1>
-                <div style="font-size:15px;line-height:1.6;color:#d6d2c9;">${bodyHtml}</div>
-                ${buttonHtml}
-                <hr style="border:none;border-top:1px solid #2e2b26;margin:28px 0 16px;" />
-                <p style="margin:0;font-size:12px;color:#a49f95;">
-                  HypeBite Hosting · <a href="${escapeHtml(config.canonicalAppUrl)}/account/security" style="color:#a49f95;">Account Security</a>
+              <td style="height:3px;line-height:3px;font-size:0;background-color:${toneStyle.accentHex};">&nbsp;</td>
+            </tr>
+            <tr>
+              <td class="hb-card-cell" style="padding:32px;">
+                <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
+                  <tr>
+                    <td style="width:32px;height:32px;background-color:${light.logoTileBg};border:1px solid ${light.logoTileBorder};border-radius:8px;text-align:center;vertical-align:middle;">
+                      <img src="${escapeHtml(logoUrl)}" alt="HB" width="22" height="22" style="display:block;margin:0 auto;border:0;outline:none;text-decoration:none;font-size:11px;font-weight:700;color:#e4e4e7;" />
+                    </td>
+                    <td class="hb-wordmark" style="padding-left:10px;font-size:16px;font-weight:700;letter-spacing:-0.02em;color:${light.heading};vertical-align:middle;">
+                      ${BRAND.name}
+                    </td>
+                  </tr>
+                </table>
+                ${statusBadgeHtml}
+                <h1 class="hb-h1" style="margin:0 0 12px;font-size:22px;line-height:1.3;font-weight:700;letter-spacing:-0.02em;color:${light.heading};">${escapeHtml(options.heading)}</h1>
+                ${greetingHtml}
+                ${paragraphsHtml}
+                ${noticeHtml}
+                ${rowsHtml}
+                ${ctaHtml}
+                ${footerNoteHtml}
+                <hr class="hb-hr" style="border:none;border-top:1px solid ${light.divider};margin:28px 0 16px;" />
+                <p class="hb-subtle" style="margin:0 0 6px;font-size:12px;line-height:1.5;color:${light.subtle};">
+                  ${BRAND.name} · <a href="${escapeHtml(billingUrl("/"))}" class="hb-link" style="color:${light.muted};text-decoration:none;">billing.hypebite.host</a> · <a href="${escapeHtml(securityUrl)}" class="hb-link" style="color:${light.muted};text-decoration:none;">Account Security</a>
+                </p>
+                <p class="hb-subtle" style="margin:0;font-size:12px;line-height:1.5;color:${light.subtle};">
+                  Need help? Contact <a href="mailto:${escapeHtml(supportEmail)}" class="hb-link" style="color:${light.muted};text-decoration:underline;">${escapeHtml(supportEmail)}</a>.
                 </p>
               </td>
             </tr>
@@ -82,230 +341,857 @@ function wrapEmailHtml(title: string, bodyHtml: string, cta?: { label: string; u
 </html>`
 }
 
+function buildEmailText(options: EmailLayoutOptions): string {
+  const securityUrl = billingUrl("/account/security")
+  const supportEmail = options.supportEmail ?? BRAND.supportEmail
+  const parts: string[] = []
+
+  parts.push(options.heading)
+  if (options.statusLabel) {
+    parts.push(`Status: ${options.statusLabel}`)
+  }
+  parts.push("")
+
+  if (options.greeting) {
+    parts.push(options.greeting, "")
+  }
+
+  for (const p of options.paragraphs) {
+    if (p.trim()) parts.push(p.trim(), "")
+  }
+
+  if (options.notice) {
+    parts.push(options.notice.text, "")
+  }
+
+  if (options.rows && options.rows.length > 0) {
+    for (const row of options.rows) {
+      parts.push(`${row.label}: ${row.value}`)
+    }
+    parts.push("")
+  }
+
+  if (options.cta) {
+    const safeUrl = sanitizeHttpUrl(options.cta.url, billingUrl("/dashboard"))
+    parts.push(`${options.cta.label}: ${safeUrl}`, "")
+  }
+
+  if (options.footerNote) {
+    parts.push(options.footerNote, "")
+  }
+
+  parts.push("---")
+  parts.push(`${BRAND.name} · ${billingUrl("/")}`)
+  parts.push(`Account Security: ${securityUrl}`)
+  parts.push(`Support: ${supportEmail}`)
+
+  return parts.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+}
+
+function renderEmailLayout(subject: string, options: EmailLayoutOptions): EmailMessagePayload {
+  return {
+    subject: sanitizeHeaderText(subject, `Notification from ${BRAND.name}`),
+    preheader: truncate(options.preheader, 180, options.heading),
+    text: buildEmailText(options),
+    html: buildEmailHtml(options),
+  }
+}
+
+function resolveInvoiceActionUrl(payload: Record<string, unknown>, invoiceNumber?: string): string {
+  const fallback = invoiceNumber
+    ? billingUrl(`/invoices/${encodeURIComponent(invoiceNumber)}`)
+    : billingUrl("/invoices")
+  return sanitizeHttpUrl(payload.invoiceUrl ?? payload.url, fallback)
+}
+
+function resolveServiceActionUrl(payload: Record<string, unknown>): string {
+  const serviceId = pickText(payload, ["serviceId", "id"])
+  const fallback = serviceId
+    ? billingUrl(`/services/${encodeURIComponent(serviceId)}`)
+    : billingUrl("/dashboard")
+  return sanitizeHttpUrl(payload.serviceUrl ?? payload.url, fallback)
+}
+
+function buildPlanLabel(payload: Record<string, unknown>): string | undefined {
+  const explicit = pickText(payload, ["serviceName", "planName"])
+  if (explicit) return explicit
+  const product = pickText(payload, ["productName"])
+  const plan = pickText(payload, ["tierName"])
+  if (product && plan) return `${product} — ${plan}`
+  return product ?? plan
+}
+
+export const SUPPORTED_DISCORD_EVENTS = [
+  "auth.signin",
+  "auth.discord_linked",
+  "auth.password_reset_done",
+  "auth.email_changed",
+  "auth.discord_replaced",
+  "billing.invoice_created",
+  "billing.invoice_paid",
+  "billing.payment_failed",
+  "billing.invoice_refunded",
+  "hosting.service_activated",
+  "hosting.service_suspended",
+  "hosting.service_renewed",
+  "hosting.service_terminated",
+] as const
+
+export const SUPPORTED_EMAIL_EVENTS = [
+  "auth.email_verification",
+  "auth.email_welcome",
+  "auth.password_reset_request",
+  "auth.password_reset_done",
+  "auth.signin",
+  "auth.discord_linked",
+  "auth.email_changed",
+  "auth.discord_replaced",
+  "billing.invoice_created",
+  "billing.invoice_paid",
+  "billing.payment_failed",
+  "billing.invoice_refunded",
+  "hosting.service_activated",
+  "hosting.service_suspended",
+  "hosting.service_renewed",
+  "hosting.service_terminated",
+] as const
+
 export function renderDiscordDm(eventType: string, payload: Record<string, unknown>): DiscordEmbedPayload {
-  const securityUrl = `${config.canonicalAppUrl}/account/security`
-  const timestamp = typeof payload.occurredAt === "string" ? payload.occurredAt : new Date().toISOString()
+  const securityUrl = billingUrl("/account/security")
+  const dashboardUrl = billingUrl("/dashboard")
+  const time = formatUtcTimestamp(payload.occurredAt)
 
   switch (eventType) {
     case "auth.signin": {
-      const method = String(payload.method ?? "Email & Password")
-      const when = formatTime(timestamp)
-      return {
-        embeds: [
-          {
-            title: "New sign-in to HypeBite Hosting",
-            description: `A new session was created for your HypeBite account.\n\nIf this wasn't you, review your active sessions and revoke access immediately at [Account Security](${securityUrl}).`,
-            color: AMBER_HEX,
-            fields: [
-              { name: "Method", value: method, inline: true },
-              { name: "Time (UTC)", value: when, inline: true },
-              ...(payload.ipAddress ? [{ name: "IP", value: String(payload.ipAddress), inline: true }] : []),
-            ],
-            footer: { text: "HypeBite Hosting Security" },
-            timestamp,
-          },
+      const method = truncate(pickText(payload, ["method"]) ?? "Email & Password", 80)
+      const ip = pickText(payload, ["ipAddress", "ip"])
+      return buildDiscordEmbed({
+        tone: "warning",
+        title: "New sign-in to HypeBite",
+        description:
+          "Your account was signed in. If you don't recognize this sign-in, review your active sessions and update your password.",
+        fields: [
+          { name: "Signed in at", value: time.display, inline: true },
+          { name: "Sign-in method", value: method, inline: true },
+          ...(ip ? [{ name: "IP address", value: ip, inline: true }] : []),
         ],
-      }
+        action: { label: "Review account security", url: securityUrl },
+        footerText: "HypeBite Security",
+        timestamp: time.iso,
+      })
     }
 
     case "auth.discord_linked": {
-      const email = payload.email ? String(payload.email) : "your account"
-      return {
-        embeds: [
-          {
-            title: "Welcome to HypeBite Hosting!",
-            description: `Your Discord account is now linked to **${email}**.\n\nYou'll receive sign-in alerts and important security updates right here. Manage your linked account and sessions anytime in [Account Security](${securityUrl}).`,
-            color: GREEN_HEX,
-            footer: { text: "HypeBite Hosting" },
-            timestamp,
-          },
-        ],
-      }
+      const email = pickText(payload, ["email"])
+      const fields: DiscordEmbedField[] = []
+      if (email) fields.push({ name: "Account email", value: email, inline: true })
+      fields.push({ name: "Linked at", value: time.display, inline: true })
+
+      return buildDiscordEmbed({
+        tone: "success",
+        title: "Discord linked to HypeBite",
+        description:
+          "Your Discord account is now linked. You will receive sign-in alerts and account security updates here.",
+        fields,
+        action: { label: "Open dashboard", url: dashboardUrl },
+        footerText: "HypeBite",
+        timestamp: time.iso,
+      })
     }
 
-    case "auth.password_reset_done":
-      return {
-        embeds: [
-          {
-            title: "Password reset completed",
-            description: `Your HypeBite Hosting password was reset and all previous sessions were revoked.\n\nIf you didn't make this change, secure your account immediately at [Account Security](${securityUrl}).`,
-            color: RED_HEX,
-            fields: [{ name: "Time (UTC)", value: formatTime(timestamp), inline: true }],
-            footer: { text: "HypeBite Hosting Security Alert" },
-            timestamp,
-          },
-        ],
-      }
+    case "auth.password_reset_done": {
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: "Password reset completed",
+        description:
+          "Your HypeBite password was changed and existing sessions were signed out. If you did not make this change, review Account Security right away.",
+        fields: [{ name: "Changed at", value: time.display, inline: true }],
+        action: { label: "Review account security", url: securityUrl },
+        footerText: "HypeBite Security",
+        timestamp: time.iso,
+      })
+    }
 
     case "auth.email_changed": {
-      const oldEmail = String(payload.oldEmail ?? "previous email")
-      const newEmail = String(payload.newEmail ?? "new email")
-      return {
-        embeds: [
-          {
-            title: "Account email changed",
-            description: `Your HypeBite account email was updated from **${oldEmail}** to **${newEmail}**.\n\nIf you didn't authorize this change, check [Account Security](${securityUrl}) immediately.`,
-            color: RED_HEX,
-            fields: [{ name: "Time (UTC)", value: formatTime(timestamp), inline: true }],
-            footer: { text: "HypeBite Hosting Security Alert" },
-            timestamp,
-          },
+      const oldEmail = pickText(payload, ["oldEmail"]) ?? "Previous email"
+      const newEmail = pickText(payload, ["newEmail"]) ?? "New email"
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: "Account email changed",
+        description:
+          "Your HypeBite email address was updated. If you did not request this change, review Account Security immediately.",
+        fields: [
+          { name: "Previous email", value: oldEmail, inline: false },
+          { name: "New email", value: newEmail, inline: false },
+          { name: "Changed at", value: time.display, inline: true },
         ],
-      }
+        action: { label: "Review account security", url: securityUrl },
+        footerText: "HypeBite Security",
+        timestamp: time.iso,
+      })
     }
 
     case "auth.discord_replaced": {
-      const newUsername = String(payload.newDiscordUsername ?? "new Discord account")
-      const oldUsername = String(payload.oldDiscordUsername ?? "previous Discord account")
-      return {
-        embeds: [
-          {
-            title: "Discord link replaced",
-            description: `The Discord account linked to your HypeBite account was changed from **${oldUsername}** to **${newUsername}**.\n\nIf you didn't do this, revoke active sessions and update your password at [Account Security](${securityUrl}).`,
-            color: RED_HEX,
-            fields: [{ name: "Time (UTC)", value: formatTime(timestamp), inline: true }],
-            footer: { text: "HypeBite Hosting Security Alert" },
-            timestamp,
-          },
+      const oldUsername = pickText(payload, ["oldDiscordUsername"]) ?? "Previous Discord account"
+      const newUsername = pickText(payload, ["newDiscordUsername"]) ?? "New Discord account"
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: "Linked Discord account replaced",
+        description:
+          "The Discord account linked to your HypeBite profile was changed. If this wasn't you, revoke active sessions and update your password.",
+        fields: [
+          { name: "Previous account", value: oldUsername, inline: true },
+          { name: "New account", value: newUsername, inline: true },
+          { name: "Changed at", value: time.display, inline: true },
         ],
-      }
+        action: { label: "Review account security", url: securityUrl },
+        footerText: "HypeBite Security",
+        timestamp: time.iso,
+      })
     }
 
-    default:
-      return {
-        embeds: [
-          {
-            title: String(payload.title ?? "HypeBite Hosting Notification"),
-            description: String(payload.message ?? `Visit [Account Security](${securityUrl}) for details.`),
-            color: AMBER_HEX,
-            footer: { text: "HypeBite Hosting" },
-            timestamp,
-          },
+    case "billing.invoice_created":
+    case "billing.invoice_unpaid": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const dueDate = formatDateOnly(payload.dueDate)
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const bodyLine = service ? `${amount} is due for ${service}.` : `${amount} is due on your account.`
+
+      return buildDiscordEmbed({
+        tone: "warning",
+        title: `Invoice ${invoiceNumber} is ready`,
+        description: bodyLine,
+        fields: [
+          { name: "Status", value: "Unpaid", inline: true },
+          { name: "Amount", value: amount, inline: true },
+          ...(dueDate ? [{ name: "Due date", value: dueDate, inline: true }] : []),
+          ...(service ? [{ name: "Service", value: service, inline: false }] : []),
         ],
-      }
+        action: { label: "View invoice", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "billing.invoice_paid":
+    case "billing.payment_received": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const paidAt = formatDateOnly(payload.paidAt) ?? time.display
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const bodyLine = service
+        ? `Payment of ${amount} was received for ${service}.`
+        : `Payment of ${amount} was received for invoice ${invoiceNumber}.`
+
+      return buildDiscordEmbed({
+        tone: "success",
+        title: `Payment received — ${invoiceNumber}`,
+        description: bodyLine,
+        fields: [
+          { name: "Status", value: "Paid", inline: true },
+          { name: "Amount", value: amount, inline: true },
+          { name: "Paid on", value: paidAt, inline: true },
+          ...(service ? [{ name: "Service", value: service, inline: false }] : []),
+        ],
+        action: { label: "View invoice", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "billing.payment_failed": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const dueDate = formatDateOnly(payload.dueDate)
+      const reason = pickText(payload, ["reason"])
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const bodyLine = service
+        ? `Your payment of ${amount} for ${service} did not go through.`
+        : `Your payment of ${amount} for invoice ${invoiceNumber} did not go through.`
+
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: `Payment failed — ${invoiceNumber}`,
+        description: `${bodyLine} Update or retry payment to avoid service interruption.`,
+        fields: [
+          { name: "Status", value: "Failed", inline: true },
+          { name: "Amount", value: amount, inline: true },
+          ...(dueDate ? [{ name: "Due date", value: dueDate, inline: true }] : []),
+          ...(reason ? [{ name: "Reason", value: reason, inline: false }] : []),
+          ...(service ? [{ name: "Service", value: service, inline: false }] : []),
+        ],
+        action: { label: "Retry payment", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "billing.invoice_refunded": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const refundedAt = formatDateOnly(payload.refundedAt) ?? time.display
+      const referenceId = pickText(payload, ["referenceId", "refundId"])
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const bodyLine = service
+        ? `${amount} has been refunded for ${service}.`
+        : `${amount} has been refunded for invoice ${invoiceNumber}.`
+
+      return buildDiscordEmbed({
+        tone: "info",
+        title: `Refund processed — ${invoiceNumber}`,
+        description: `${bodyLine} Settlement timing depends on your bank or payment provider.`,
+        fields: [
+          { name: "Status", value: "Refunded", inline: true },
+          { name: "Amount", value: amount, inline: true },
+          { name: "Processed", value: refundedAt, inline: true },
+          ...(referenceId ? [{ name: "Reference", value: referenceId, inline: true }] : []),
+          ...(service ? [{ name: "Service", value: service, inline: false }] : []),
+        ],
+        action: { label: "View invoice", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.service_activated":
+    case "hosting.service_active":
+    case "hosting.service_unsuspended":
+    case "hosting.service_renewed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const status =
+        pickText(payload, ["status"]) ??
+        (eventType === "hosting.service_renewed" ? "Renewed" : "Active")
+      const nextDueDate = formatDateOnly(payload.nextDueDate ?? payload.dueDate)
+      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const url = resolveServiceActionUrl(payload)
+
+      const title =
+        eventType === "hosting.service_renewed"
+          ? `Service renewed`
+          : eventType === "hosting.service_unsuspended"
+            ? `Service restored`
+            : `Service is active`
+
+      return buildDiscordEmbed({
+        tone: "success",
+        title,
+        description: `${service} is ready to use.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: status, inline: true },
+          ...(nodeLocation ? [{ name: "Location", value: nodeLocation, inline: true }] : []),
+          ...(nextDueDate ? [{ name: "Next due", value: nextDueDate, inline: true }] : []),
+        ],
+        action: { label: "Open service", url },
+        footerText: "HypeBite",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.service_suspended": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const status = pickText(payload, ["status"]) ?? "Suspended"
+      const reason = pickText(payload, ["reason"])
+      const url = sanitizeHttpUrl(payload.billingUrl ?? payload.invoiceUrl, billingUrl("/invoices"))
+
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: "Service suspended",
+        description: `${service} has been paused.${reason ? ` Reason: ${reason}.` : ""} Resolve the pending issue to restore access.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: status, inline: true },
+        ],
+        action: { label: "View billing", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.service_terminated": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const status = pickText(payload, ["status"]) ?? "Terminated"
+      const reason = pickText(payload, ["reason"])
+
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: "Service terminated",
+        description: `${service} has been permanently removed.${reason ? ` Reason: ${reason}.` : ""}`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: status, inline: true },
+        ],
+        action: { label: "Open dashboard", url: dashboardUrl },
+        footerText: "HypeBite",
+        timestamp: time.iso,
+      })
+    }
+
+    default: {
+      const title = pickText(payload, ["title"]) ?? "HypeBite notification"
+      const message =
+        pickText(payload, ["message"]) ??
+        "There is a new update on your HypeBite account."
+      const actionUrl = sanitizeHttpUrl(payload.url, securityUrl)
+      return buildDiscordEmbed({
+        tone: "neutral",
+        title,
+        description: message,
+        action: { label: "Open HypeBite", url: actionUrl },
+        footerText: BRAND.name,
+        timestamp: time.iso,
+      })
+    }
   }
 }
 
 export function renderEmail(eventType: string, payload: Record<string, unknown>): EmailMessagePayload {
-  const securityUrl = `${config.canonicalAppUrl}/account/security`
-  const dashboardUrl = `${config.canonicalAppUrl}/dashboard`
-  const timestamp = formatTime(payload.occurredAt)
+  const securityUrl = billingUrl("/account/security")
+  const dashboardUrl = billingUrl("/dashboard")
+  const time = formatUtcTimestamp(payload.occurredAt)
 
   switch (eventType) {
     case "auth.email_verification": {
-      const url = String(payload.url ?? `${config.canonicalAppUrl}/verify-email`)
-      const subject = "Verify your HypeBite Hosting email"
-      const text = `Welcome to HypeBite Hosting!\n\nConfirm your email address by opening this link:\n${url}\n\nIf you didn't create an account, you can safely ignore this message.`
-      const html = wrapEmailHtml(
-        "Verify your email address",
-        `<p>Thanks for joining HypeBite Hosting. Please confirm your email address to complete account setup.</p>`,
-        { label: "Verify email", url }
-      )
-      return { subject, text, html }
+      const isEmailChange = Boolean(payload.isEmailChange)
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/verify-email"))
+      const name = pickText(payload, ["name"])
+      const expiry = formatExpiryLabel(payload)
+      const subject = isEmailChange ? "Confirm your new HypeBite email" : "Verify your HypeBite email"
+      const heading = isEmailChange ? "Confirm your new email address" : "Verify your HypeBite email"
+      const body = isEmailChange
+        ? "Confirm this email address to finish updating your HypeBite account."
+        : "Confirm this email address to finish setting up your HypeBite account."
+
+      return renderEmailLayout(subject, {
+        tone: "neutral",
+        statusLabel: isEmailChange ? "Email Change" : "Verification",
+        preheader: body,
+        heading,
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [body],
+        ...(expiry
+          ? {
+              rows: [{ label: "Link expires in", value: expiry }],
+            }
+          : {}),
+        cta: {
+          label: isEmailChange ? "Confirm new email" : "Verify email",
+          url,
+          showCopyLink: true,
+        },
+        footerNote: isEmailChange
+          ? "If you did not request this email change, ignore this message and review Account Security."
+          : "If you did not create a HypeBite account, you can safely ignore this email.",
+      })
     }
 
     case "auth.email_welcome": {
-      const name = String(payload.name ?? "there")
-      const subject = "Welcome to HypeBite Hosting"
-      const text = `Hi ${name},\n\nYour HypeBite Hosting account is ready. Open your dashboard:\n${dashboardUrl}\n\nManage security settings anytime:\n${securityUrl}`
-      const html = wrapEmailHtml(
-        "Welcome to HypeBite Hosting",
-        `<p>Hi ${escapeHtml(name)},</p><p>Your account is ready. You can review your linked Discord account, active sessions, and security settings from the console.</p>`,
-        { label: "Open dashboard", url: dashboardUrl }
-      )
-      return { subject, text, html }
+      const name = pickText(payload, ["name"])
+      return renderEmailLayout("Welcome to HypeBite", {
+        tone: "success",
+        statusLabel: "Account Ready",
+        preheader: "Your HypeBite account is ready. Open your dashboard to manage services and security.",
+        heading: "Welcome to HypeBite",
+        greeting: name ? `Hi ${name},` : "Hi there,",
+        paragraphs: [
+          "Your HypeBite account is verified and ready to use. You can manage your services, invoices, linked Discord account, and security settings from your billing dashboard.",
+        ],
+        cta: { label: "Open dashboard", url: dashboardUrl },
+      })
     }
 
     case "auth.password_reset_request": {
-      const url = String(payload.url ?? `${config.canonicalAppUrl}/reset-password`)
-      const expiresMinutes = Number(payload.expiresMinutes ?? 30)
-      const subject = "Reset your HypeBite Hosting password"
-      const text = `We received a request to reset your HypeBite Hosting password.\n\nUse this one-time link within ${expiresMinutes} minutes:\n${url}\n\nIf you didn't request this, you can ignore this email.`
-      const html = wrapEmailHtml(
-        "Reset your password",
-        `<p>We received a request to reset the password for your HypeBite Hosting account. This link works once and expires in ${expiresMinutes} minutes.</p><p>If you didn't request a reset, you can safely ignore this email.</p>`,
-        { label: "Reset password", url }
-      )
-      return { subject, text, html }
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/reset-password"))
+      const name = pickText(payload, ["name"])
+      const expiry = formatExpiryLabel(payload)
+
+      return renderEmailLayout("Reset your HypeBite password", {
+        tone: "warning",
+        statusLabel: "Password Reset",
+        preheader: expiry
+          ? `Use this one-time link within ${expiry} to reset your HypeBite password.`
+          : "Use this one-time link to reset your HypeBite password.",
+        heading: "Reset your password",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          "We received a request to reset the password for your HypeBite account. This link can only be used once.",
+        ],
+        ...(expiry
+          ? {
+              rows: [{ label: "Link expires in", value: expiry }],
+            }
+          : {}),
+        cta: { label: "Reset password", url, showCopyLink: true },
+        footerNote:
+          "If you did not request a password reset, you can safely ignore this email. Your password will remain unchanged.",
+      })
     }
 
     case "auth.password_reset_done": {
-      const subject = "Your HypeBite Hosting password was reset"
-      const text = `Your HypeBite Hosting password was changed at ${timestamp}. All previous sessions were signed out.\n\nIf you didn't do this, secure your account immediately: ${securityUrl}`
-      const html = wrapEmailHtml(
-        "Password reset confirmed",
-        `<p>Your HypeBite Hosting password was reset on <strong>${escapeHtml(timestamp)}</strong>, and all previously active sessions were revoked.</p><p>If you did not make this change, contact support and review your account security immediately.</p>`,
-        { label: "Open Account Security", url: securityUrl }
-      )
-      return { subject, text, html }
+      return renderEmailLayout("Your HypeBite password was reset", {
+        tone: "danger",
+        statusLabel: "Security Alert",
+        preheader: "Your password was changed and previous sessions were signed out.",
+        heading: "Password reset completed",
+        paragraphs: [
+          "Your HypeBite password was changed and all previously active sessions were signed out.",
+          "If you did not make this change, open Account Security immediately and contact support.",
+        ],
+        rows: [{ label: "Changed at", value: time.display }],
+        cta: { label: "Review account security", url: securityUrl },
+      })
     }
 
     case "auth.email_changed": {
-      const oldEmail = String(payload.oldEmail ?? "previous email")
-      const newEmail = String(payload.newEmail ?? "new email")
-      const subject = "Security alert: your HypeBite email was changed"
-      const text = `Your HypeBite Hosting email changed from ${oldEmail} to ${newEmail} at ${timestamp}.\n\nIf you didn't authorize this, review Account Security: ${securityUrl}`
-      const html = wrapEmailHtml(
-        "Account email changed",
-        `<p>Your HypeBite Hosting account email was changed from <strong>${escapeHtml(oldEmail)}</strong> to <strong>${escapeHtml(newEmail)}</strong> at <strong>${escapeHtml(timestamp)}</strong>.</p><p>If you did not authorize this change, open Account Security immediately.</p>`,
-        { label: "Review Account Security", url: securityUrl }
-      )
-      return { subject, text, html }
+      const oldEmail = pickText(payload, ["oldEmail"]) ?? "Previous email"
+      const newEmail = pickText(payload, ["newEmail"]) ?? "New email"
+      return renderEmailLayout("Your HypeBite email address was changed", {
+        tone: "danger",
+        statusLabel: "Security Alert",
+        preheader: `Account email updated from ${oldEmail} to ${newEmail}.`,
+        heading: "Account email changed",
+        paragraphs: [
+          "The email address for your HypeBite account was updated.",
+          "If you did not authorize this change, review Account Security immediately.",
+        ],
+        rows: [
+          { label: "Previous email", value: oldEmail },
+          { label: "New email", value: newEmail },
+          { label: "Changed at", value: time.display },
+        ],
+        cta: { label: "Review account security", url: securityUrl },
+      })
     }
 
     case "auth.discord_replaced": {
-      const oldUsername = String(payload.oldDiscordUsername ?? "previous Discord account")
-      const newUsername = String(payload.newDiscordUsername ?? "new Discord account")
-      const subject = "Security alert: your linked Discord account was replaced"
-      const text = `Your linked Discord account was replaced from ${oldUsername} to ${newUsername} at ${timestamp}.\n\nReview Account Security: ${securityUrl}`
-      const html = wrapEmailHtml(
-        "Discord link replaced",
-        `<p>Your linked Discord account was changed from <strong>${escapeHtml(oldUsername)}</strong> to <strong>${escapeHtml(newUsername)}</strong> at <strong>${escapeHtml(timestamp)}</strong>.</p><p>If this wasn't you, revoke active sessions and change your password right away.</p>`,
-        { label: "Review Account Security", url: securityUrl }
-      )
-      return { subject, text, html }
+      const oldUsername = pickText(payload, ["oldDiscordUsername"]) ?? "Previous Discord account"
+      const newUsername = pickText(payload, ["newDiscordUsername"]) ?? "New Discord account"
+      return renderEmailLayout("Your linked Discord account was replaced", {
+        tone: "danger",
+        statusLabel: "Security Alert",
+        preheader: `Linked Discord changed from ${oldUsername} to ${newUsername}.`,
+        heading: "Linked Discord account replaced",
+        paragraphs: [
+          "The Discord account linked to your HypeBite account was replaced.",
+          "If you did not make this change, revoke active sessions and update your password right away.",
+        ],
+        rows: [
+          { label: "Previous account", value: oldUsername },
+          { label: "New account", value: newUsername },
+          { label: "Changed at", value: time.display },
+        ],
+        cta: { label: "Review account security", url: securityUrl },
+      })
     }
 
     case "auth.signin": {
-      const method = String(payload.method ?? "Email & Password")
+      const method = truncate(pickText(payload, ["method"]) ?? "Email & Password", 80)
+      const ip = pickText(payload, ["ipAddress", "ip"])
       const isFallback = Boolean(payload.dmFallback)
       const subject = isFallback
-        ? "Sign-in alert (Discord DM unavailable) — HypeBite Hosting"
-        : "New sign-in to HypeBite Hosting"
-      const fallbackNote = isFallback
-        ? `<p style="color:#fbbf24;">We tried sending this alert to your Discord DMs first, but it couldn't be delivered (for example, DMs are disabled for our bot).</p>`
-        : ""
-      const text = `${isFallback ? "We could not deliver this alert via Discord DM.\n\n" : ""}A new sign-in occurred on your HypeBite Hosting account.\n\nMethod: ${method}\nTime (UTC): ${timestamp}\n\nReview sessions: ${securityUrl}`
-      const html = wrapEmailHtml(
-        "New sign-in detected",
-        `${fallbackNote}<p>A new session was created for your HypeBite Hosting account.</p><ul><li><strong>Method:</strong> ${escapeHtml(method)}</li><li><strong>Time (UTC):</strong> ${escapeHtml(timestamp)}</li></ul>`,
-        { label: "Open Account Security", url: securityUrl }
-      )
-      return { subject, text, html }
+        ? "New sign-in to HypeBite (Discord DM unavailable)"
+        : "New sign-in to HypeBite"
+
+      return renderEmailLayout(subject, {
+        tone: "warning",
+        statusLabel: "Sign-in Alert",
+        preheader: `Signed in using ${method} at ${time.display}.`,
+        heading: "New sign-in to HypeBite",
+        paragraphs: [
+          `Your account was signed in using ${method}.`,
+          "If you don't recognize this sign-in, review your active sessions and change your password.",
+        ],
+        ...(isFallback
+          ? {
+              notice: {
+                tone: "warning" as const,
+                text: "We tried sending this alert on Discord first, but your DMs are closed or the bot is blocked.",
+              },
+            }
+          : {}),
+        rows: [
+          { label: "Signed in at", value: time.display },
+          { label: "Sign-in method", value: method },
+          ...(ip ? [{ label: "IP address", value: ip, monospace: true }] : []),
+        ],
+        cta: { label: "Review account security", url: securityUrl },
+      })
     }
 
     case "auth.discord_linked": {
+      const email = pickText(payload, ["email"])
       const isFallback = Boolean(payload.dmFallback)
       const subject = isFallback
-        ? "Welcome to HypeBite Hosting (Discord DM unavailable)"
-        : "Discord account linked — HypeBite Hosting"
-      const text = `${isFallback ? "We tried sending your welcome DM on Discord, but DMs could not be delivered.\n\n" : ""}Your Discord account is now linked to HypeBite Hosting.\n\nManage security settings: ${securityUrl}`
-      const html = wrapEmailHtml(
-        "Discord linked",
-        `${isFallback ? `<p style="color:#fbbf24;">We couldn't deliver your welcome DM on Discord — please enable DMs from server members/bots if you'd like Discord security alerts.</p>` : ""}<p>Your Discord account is now linked to HypeBite Hosting.</p>`,
-        { label: "Open Account Security", url: securityUrl }
-      )
-      return { subject, text, html }
+        ? "Discord linked to HypeBite (DM unavailable)"
+        : "Your Discord account is linked to HypeBite"
+
+      return renderEmailLayout(subject, {
+        tone: "success",
+        statusLabel: "Discord Linked",
+        preheader: "You will now receive sign-in and security alerts on Discord.",
+        heading: "Discord linked to HypeBite",
+        paragraphs: [
+          "Your Discord account is now linked to your HypeBite account. You will receive sign-in alerts and account security updates there.",
+        ],
+        ...(isFallback
+          ? {
+              notice: {
+                tone: "warning" as const,
+                text: "We couldn't deliver your welcome DM on Discord because DMs are disabled or the bot is blocked. Enable DMs if you want alerts on Discord.",
+              },
+            }
+          : {}),
+        rows: [
+          ...(email ? [{ label: "Account email", value: email }] : []),
+          { label: "Linked at", value: time.display },
+        ],
+        cta: { label: "Open dashboard", url: dashboardUrl },
+      })
+    }
+
+    case "billing.invoice_created":
+    case "billing.invoice_unpaid": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const dueDate = formatDateOnly(payload.dueDate)
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const summary = service ? `${amount} is due for ${service}.` : `${amount} is due on your account.`
+
+      return renderEmailLayout(`Invoice ${invoiceNumber} is ready`, {
+        tone: "warning",
+        statusLabel: "Unpaid",
+        preheader: summary,
+        heading: `Invoice ${invoiceNumber} is ready`,
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [summary],
+        rows: [
+          { label: "Invoice", value: invoiceNumber, monospace: true },
+          ...(service ? [{ label: "Service", value: service }] : []),
+          { label: "Amount due", value: amount },
+          ...(dueDate ? [{ label: "Due date", value: dueDate }] : []),
+          { label: "Status", value: "Unpaid" },
+        ],
+        cta: { label: "View invoice", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "billing.invoice_paid":
+    case "billing.payment_received": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const paidAt = formatDateOnly(payload.paidAt) ?? time.display
+      const paymentMethod = pickText(payload, ["paymentMethod"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const summary = service
+        ? `We received ${amount} for ${service}.`
+        : `We received your payment of ${amount} for invoice ${invoiceNumber}.`
+
+      return renderEmailLayout(`Payment received — Invoice ${invoiceNumber}`, {
+        tone: "success",
+        statusLabel: "Paid",
+        preheader: summary,
+        heading: `Payment received`,
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [summary],
+        rows: [
+          { label: "Invoice", value: invoiceNumber, monospace: true },
+          ...(service ? [{ label: "Service", value: service }] : []),
+          { label: "Amount paid", value: amount },
+          { label: "Paid on", value: paidAt },
+          ...(paymentMethod ? [{ label: "Method", value: paymentMethod }] : []),
+          { label: "Status", value: "Paid" },
+        ],
+        cta: { label: "View invoice", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "billing.payment_failed": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const dueDate = formatDateOnly(payload.dueDate)
+      const reason = pickText(payload, ["reason"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const summary = service
+        ? `Your payment of ${amount} for ${service} could not be processed.`
+        : `Your payment of ${amount} for invoice ${invoiceNumber} could not be processed.`
+
+      return renderEmailLayout(`Payment failed — Invoice ${invoiceNumber}`, {
+        tone: "danger",
+        statusLabel: "Payment Failed",
+        preheader: summary,
+        heading: "Payment failed",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [summary, "Retry payment from your invoice page to keep your service active."],
+        rows: [
+          { label: "Invoice", value: invoiceNumber, monospace: true },
+          ...(service ? [{ label: "Service", value: service }] : []),
+          { label: "Amount", value: amount },
+          ...(dueDate ? [{ label: "Due date", value: dueDate }] : []),
+          ...(reason ? [{ label: "Reason", value: reason }] : []),
+          { label: "Status", value: "Failed" },
+        ],
+        cta: { label: "Retry payment", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "billing.invoice_refunded": {
+      const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
+      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const service = buildPlanLabel(payload)
+      const refundedAt = formatDateOnly(payload.refundedAt) ?? time.display
+      const referenceId = pickText(payload, ["referenceId", "refundId"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveInvoiceActionUrl(payload, invoiceNumber)
+      const summary = service
+        ? `${amount} has been refunded for ${service}.`
+        : `${amount} has been refunded for invoice ${invoiceNumber}.`
+
+      return renderEmailLayout(`Refund processed — Invoice ${invoiceNumber}`, {
+        tone: "info",
+        statusLabel: "Refunded",
+        preheader: summary,
+        heading: "Refund processed",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          summary,
+          "Depending on your bank or payment provider, it may take a few business days to appear on your statement.",
+        ],
+        rows: [
+          { label: "Invoice", value: invoiceNumber, monospace: true },
+          ...(service ? [{ label: "Service", value: service }] : []),
+          { label: "Refund amount", value: amount },
+          { label: "Processed on", value: refundedAt },
+          ...(referenceId ? [{ label: "Reference ID", value: referenceId, monospace: true }] : []),
+          { label: "Status", value: "Refunded" },
+        ],
+        cta: { label: "View invoice", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "hosting.service_activated":
+    case "hosting.service_active":
+    case "hosting.service_unsuspended":
+    case "hosting.service_renewed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const status =
+        pickText(payload, ["status"]) ??
+        (eventType === "hosting.service_renewed" ? "Renewed" : "Active")
+      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const nextDueDate = formatDateOnly(payload.nextDueDate ?? payload.dueDate)
+      const serviceId = pickText(payload, ["serviceId"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      const heading =
+        eventType === "hosting.service_renewed"
+          ? "Service renewed"
+          : eventType === "hosting.service_unsuspended"
+            ? "Service restored"
+            : "Your service is active"
+
+      return renderEmailLayout(`${heading} — ${service}`, {
+        tone: "success",
+        statusLabel: status,
+        preheader: `${service} is active and ready to manage.`,
+        heading,
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [`${service} is ready to use. Open the service page to manage settings, renewals, and access.`],
+        rows: [
+          { label: "Service", value: service },
+          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
+          ...(nodeLocation ? [{ label: "Location", value: nodeLocation }] : []),
+          ...(nextDueDate ? [{ label: "Next due date", value: nextDueDate }] : []),
+          { label: "Status", value: status },
+        ],
+        cta: { label: "Open service", url },
+      })
+    }
+
+    case "hosting.service_suspended": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const status = pickText(payload, ["status"]) ?? "Suspended"
+      const reason = pickText(payload, ["reason"])
+      const serviceId = pickText(payload, ["serviceId"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = sanitizeHttpUrl(payload.billingUrl ?? payload.invoiceUrl, billingUrl("/invoices"))
+
+      return renderEmailLayout(`Service suspended — ${service}`, {
+        tone: "danger",
+        statusLabel: "Suspended",
+        preheader: `${service} has been paused.`,
+        heading: "Service suspended",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `${service} has been suspended and is currently offline.`,
+          "Review your billing portal or contact support if you need help restoring access.",
+        ],
+        rows: [
+          { label: "Service", value: service },
+          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
+          ...(reason ? [{ label: "Reason", value: reason }] : []),
+          { label: "Status", value: status },
+        ],
+        cta: { label: "View billing", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "hosting.service_terminated": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const status = pickText(payload, ["status"]) ?? "Terminated"
+      const reason = pickText(payload, ["reason"])
+      const serviceId = pickText(payload, ["serviceId"])
+      const name = pickText(payload, ["customerName", "name"])
+
+      return renderEmailLayout(`Service terminated — ${service}`, {
+        tone: "danger",
+        statusLabel: "Terminated",
+        preheader: `${service} has been permanently removed.`,
+        heading: "Service terminated",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `${service} has been terminated and removed from active hosting.`,
+          "If you believe this happened in error, reply to support with your service details.",
+        ],
+        rows: [
+          { label: "Service", value: service },
+          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
+          ...(reason ? [{ label: "Reason", value: reason }] : []),
+          { label: "Status", value: status },
+        ],
+        cta: { label: "Open dashboard", url: dashboardUrl },
+      })
     }
 
     default: {
-      const subject = String(payload.subject ?? "Notification from HypeBite Hosting")
-      const message = String(payload.message ?? "")
-      return {
-        subject,
-        text: `${message}\n\n${securityUrl}`,
-        html: wrapEmailHtml(subject, `<p>${escapeHtml(message)}</p>`, { label: "Open console", url: dashboardUrl }),
-      }
+      const subject = pickText(payload, ["subject", "title"]) ?? "Update from HypeBite"
+      const message =
+        pickText(payload, ["message"]) ??
+        "There is a new update on your HypeBite account."
+      const url = sanitizeHttpUrl(payload.url, dashboardUrl)
+
+      return renderEmailLayout(subject, {
+        tone: "neutral",
+        preheader: message,
+        heading: subject,
+        paragraphs: [message],
+        cta: { label: "Open dashboard", url },
+      })
     }
   }
 }
