@@ -21,7 +21,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/var/www/pterodactyl /etc/hypebite-ptero-bridge
-ReadWritePaths=/run/hypebite-ptero-bridge /var/www/pterodactyl/storage/logs
+ReadWritePaths=/run/hypebite-ptero-bridge /var/www/pterodactyl/storage/logs /var/www/pterodactyl/storage/framework/cache
 
 [Install]
 WantedBy=multi-user.target
