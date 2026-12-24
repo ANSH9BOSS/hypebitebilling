@@ -54,10 +54,12 @@ const envSchema = z.object({
   // Cashfree Subscriptions auto-debit safety latch (off until sandbox mandate tests + merchant approval)
   CASHFREE_AUTODEBIT_ENABLED: booleanEnv,
 
-  // Pterodactyl Application & Client APIs (server-side only; never exposed to browser)
+  // Pterodactyl Application & Client APIs + private local Unix-socket bridge
   PTERODACTYL_PANEL_URL: z.string().optional(),
   PTERODACTYL_APP_KEY: z.string().optional(),
   PTERODACTYL_CLIENT_KEY: z.string().optional(),
+  PTERO_BRIDGE_SOCKET: z.string().default("/run/hypebite-ptero-bridge/bridge.sock"),
+  PTERO_BRIDGE_TOKEN_FILE: z.string().default("/etc/hypebite-ptero-bridge/bridge.token"),
   PROVISIONING_ENABLED: booleanEnv,
 
   // Renewal scheduler tuning

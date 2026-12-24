@@ -1,0 +1,27 @@
+[Unit]
+Description=HypeBite Private Local Pterodactyl Integration Bridge
+After=network.target mariadb.service
+Requires=mariadb.service
+
+[Service]
+Type=simple
+User=www-data
+Group=hypebite
+RuntimeDirectory=hypebite-ptero-bridge
+RuntimeDirectoryMode=0750
+Environment=PTERO_PANEL_ROOT=/var/www/pterodactyl
+Environment=PTERO_BRIDGE_SOCKET=/run/hypebite-ptero-bridge/bridge.sock
+Environment=PTERO_BRIDGE_TOKEN_FILE=/etc/hypebite-ptero-bridge/bridge.token
+Environment=PTERO_BRIDGE_GROUP=hypebite
+ExecStart=/usr/bin/php /opt/hypebite-ptero-bridge/bridge.php
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/www/pterodactyl /etc/hypebite-ptero-bridge
+ReadWritePaths=/run/hypebite-ptero-bridge /var/www/pterodactyl/storage/logs
+
+[Install]
+WantedBy=multi-user.target

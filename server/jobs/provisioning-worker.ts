@@ -1,0 +1,418 @@
+import { config } from "../config.ts"
+import { getPool, withTransaction } from "../db/pool.ts"
+import {
+  callPteroBridge,
+  isBridgeConfigured,
+  selectBestEligibleNode,
+  type BridgeLocation,
+  type BridgeNest,
+  type BridgeNode,
+  type BridgeServer,
+} from "../lib/ptero-bridge.ts"
+import { generateId, recordAuditLog } from "../lib/security.ts"
+import { enqueueNotification } from "../notifications/outbox.ts"
+
+export interface InfraSyncResult {
+  syncedAt: string
+  locationsCount: number
+  nodesCount: number
+  nestsCount: number
+  eggsCount: number
+  freeAllocations: number
+}
+
+/**
+ * Discovers live Pterodactyl locations, nodes, nests, and eggs over the private
+ * local Unix-socket bridge and persists read-only snapshots into PostgreSQL.
+ */
+export async function syncPterodactylInfrastructure(): Promise<InfraSyncResult> {
+  if (!isBridgeConfigured()) {
+    throw new Error("Local Pterodactyl bridge is not connected on this host.")
+  }
+
+  const [locRes, nodeRes, nestRes] = await Promise.all([
+    callPteroBridge<{ locations: BridgeLocation[] }>("locations.list"),
+    callPteroBridge<{ nodes: BridgeNode[] }>("nodes.list"),
+    callPteroBridge<{ nests: BridgeNest[] }>("nests.list"),
+  ])
+
+  const locations = locRes.locations ?? []
+  const nodes = nodeRes.nodes ?? []
+  const nests = nestRes.nests ?? []
+  let eggsCount = 0
+
+  await withTransaction(async (client) => {
+    for (const l of locations) {
+      await client.query(
+        `INSERT INTO "pterodactyl_locations_cache" ("id","short","long","node_count","synced_at")
+         VALUES ($1,$2,$3,$4,now())
+         ON CONFLICT ("id") DO UPDATE SET
+           "short"=EXCLUDED."short","long"=EXCLUDED."long","node_count"=EXCLUDED."node_count","synced_at"=now()`,
+        [l.id, l.short, l.long, l.nodeCount]
+      )
+    }
+
+    for (const n of nodes) {
+      await client.query(
+        `INSERT INTO "pterodactyl_nodes_cache" (
+           "id","name","location_id","fqdn","maintenance_mode",
+           "memory_mb","memory_overallocate_pct","effective_max_memory_mb",
+           "disk_mb","disk_overallocate_pct","effective_max_disk_mb",
+           "allocated_memory_mb","allocated_disk_mb","free_memory_mb","free_disk_mb",
+           "server_count","free_allocations","total_allocations","synced_at"
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,now())
+         ON CONFLICT ("id") DO UPDATE SET
+           "name"=EXCLUDED."name","location_id"=EXCLUDED."location_id","fqdn"=EXCLUDED."fqdn",
+           "maintenance_mode"=EXCLUDED."maintenance_mode","memory_mb"=EXCLUDED."memory_mb",
+           "memory_overallocate_pct"=EXCLUDED."memory_overallocate_pct",
+           "effective_max_memory_mb"=EXCLUDED."effective_max_memory_mb",
+           "disk_mb"=EXCLUDED."disk_mb","disk_overallocate_pct"=EXCLUDED."disk_overallocate_pct",
+           "effective_max_disk_mb"=EXCLUDED."effective_max_disk_mb",
+           "allocated_memory_mb"=EXCLUDED."allocated_memory_mb","allocated_disk_mb"=EXCLUDED."allocated_disk_mb",
+           "free_memory_mb"=EXCLUDED."free_memory_mb","free_disk_mb"=EXCLUDED."free_disk_mb",
+           "server_count"=EXCLUDED."server_count","free_allocations"=EXCLUDED."free_allocations",
+           "total_allocations"=EXCLUDED."total_allocations","synced_at"=now()`,
+        [
+          n.id, n.name, n.locationId, n.fqdn, n.maintenanceMode,
+          n.memoryMb, n.memoryOverallocatePct, n.effectiveMaxMemoryMb,
+          n.diskMb, n.diskOverallocatePct, n.effectiveMaxDiskMb,
+          n.allocatedMemoryMb, n.allocatedDiskMb, n.freeMemoryMb, n.freeDiskMb,
+          n.serverCount, n.freeAllocations, n.totalAllocations,
+        ]
+      )
+    }
+
+    for (const nest of nests) {
+      for (const egg of nest.eggs) {
+        eggsCount += 1
+        await client.query(
+          `INSERT INTO "pterodactyl_eggs_cache" (
+             "id","nest_id","nest_name","name","docker_image","docker_images_json","startup","synced_at"
+           ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,now())
+           ON CONFLICT ("id") DO UPDATE SET
+             "nest_id"=EXCLUDED."nest_id","nest_name"=EXCLUDED."nest_name","name"=EXCLUDED."name",
+             "docker_image"=EXCLUDED."docker_image","docker_images_json"=EXCLUDED."docker_images_json",
+             "startup"=EXCLUDED."startup","synced_at"=now()`,
+          [egg.id, egg.nestId, nest.name, egg.name, egg.dockerImage, JSON.stringify(egg.dockerImages ?? {}), egg.startup]
+        )
+      }
+    }
+  })
+
+  const freeAllocations = nodes.reduce((acc, n) => acc + n.freeAllocations, 0)
+  return {
+    syncedAt: new Date().toISOString(),
+    locationsCount: locations.length,
+    nodesCount: nodes.length,
+    nestsCount: nests.length,
+    eggsCount,
+    freeAllocations,
+  }
+}
+
+interface JobRow {
+  id: string
+  invoice_id: string | null
+  service_id: string | null
+  user_id: string
+  kind: string
+  environment: string
+  external_id: string
+  plan_id: string
+  location: string
+  attempts: number
+  max_attempts: number
+  pterodactyl_server_id: number | null
+}
+
+/**
+ * Processes pending PRODUCTION provisioning/suspend/unsuspend jobs via the local bridge.
+ * Strictly refuses to provision sandbox jobs.
+ */
+export async function runProvisioningWorkerSweep(): Promise<{ processed: number }> {
+  if (!config.PROVISIONING_ENABLED || !isBridgeConfigured()) {
+    return { processed: 0 }
+  }
+
+  const pool = getPool()
+  const { rows: jobs } = await withTransaction(async (client) => {
+    const claimed = await client.query<JobRow>(
+      `UPDATE "provisioning_jobs"
+       SET "status" = 'processing', "attempts" = "attempts" + 1, "updated_at" = now()
+       WHERE "id" IN (
+         SELECT "id" FROM "provisioning_jobs"
+         WHERE "status" = 'pending'
+           AND "environment" = 'production'
+           AND ("next_retry_at" IS NULL OR "next_retry_at" <= now())
+           AND "attempts" < "max_attempts"
+         ORDER BY "created_at" ASC
+         LIMIT 5
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING *`
+    )
+    return claimed
+  })
+
+  let processed = 0
+  for (const job of jobs) {
+    processed += 1
+    try {
+      if (job.kind === "suspend" && job.pterodactyl_server_id) {
+        await callPteroBridge("servers.suspend", { serverId: job.pterodactyl_server_id })
+        await pool.query(`UPDATE "provisioning_jobs" SET "status" = 'completed', "updated_at" = now() WHERE "id" = $1`, [job.id])
+        continue
+      }
+      if (job.kind === "unsuspend" && job.pterodactyl_server_id) {
+        await callPteroBridge("servers.unsuspend", { serverId: job.pterodactyl_server_id })
+        await pool.query(`UPDATE "provisioning_jobs" SET "status" = 'completed', "updated_at" = now() WHERE "id" = $1`, [job.id])
+        continue
+      }
+      if (job.kind !== "provision" && job.kind !== "grant") {
+        await pool.query(`UPDATE "provisioning_jobs" SET "status" = 'failed', "last_error" = 'Unsupported job kind', "updated_at" = now() WHERE "id" = $1`, [job.id])
+        continue
+      }
+
+      // 1. Resolve plan mapping
+      const { rows: mapRows } = await pool.query<{
+        id: string
+        nest_id: number
+        egg_id: number
+        docker_image: string
+        startup: string
+        environment_json: Record<string, string>
+        eligible_node_ids: number[]
+        eligible_location_ids: Record<string, number>
+        allocation_strategy: "least_allocated" | "most_free_ram" | "round_robin"
+        cpu_percent: number
+        disk_mb: number
+        backups: number
+        databases: number
+        extra_ports: number
+        is_available: boolean
+      }>(
+        `SELECT * FROM "pterodactyl_plan_mappings" WHERE "plan_id" = $1 AND "is_available" = true LIMIT 1`,
+        [job.plan_id]
+      )
+      const mapping = mapRows[0]
+      if (!mapping) {
+        await pool.query(
+          `UPDATE "provisioning_jobs" SET "status" = 'needs_capacity', "last_error" = 'No active Pterodactyl plan mapping found.', "updated_at" = now() WHERE "id" = $1`,
+          [job.id]
+        )
+        continue
+      }
+
+      // 2. Check existing server by externalId (idempotent retry protection!)
+      const existingSrv = await callPteroBridge<{ server: BridgeServer | null }>("servers.find", {
+        externalId: job.external_id,
+      })
+
+      let srv = existingSrv.server
+      if (!srv) {
+        // 3. Resolve/create customer panel account
+        const { rows: uRows } = await pool.query<{ id: string; email: string; name: string }>(
+          `SELECT "id","email","name" FROM "user" WHERE "id" = $1 LIMIT 1`,
+          [job.user_id]
+        )
+        const user = uRows[0]
+        if (!user) throw new Error("Customer account not found.")
+        const [firstName, ...restName] = (user.name || "HypeBite Customer").split(" ")
+        const pteroUser = await callPteroBridge<{ id: number; email: string; username: string }>(
+          "users.findOrCreate",
+          {
+            externalId: user.id,
+            email: user.email,
+            username: user.email.split("@")[0] ?? `hb_${user.id.slice(0, 6)}`,
+            firstName: firstName || "HypeBite",
+            lastName: restName.join(" ") || "Customer",
+          }
+        )
+        await pool.query(
+          `INSERT INTO "pterodactyl_accounts" ("id","user_id","pterodactyl_user_id","pterodactyl_username","pterodactyl_email","linked_via")
+           VALUES ($1,$2,$3,$4,$5,'auto_provision')
+           ON CONFLICT ("user_id") DO NOTHING`,
+          [generateId(), user.id, pteroUser.id, pteroUser.username, pteroUser.email]
+        )
+
+        // 4. Intelligent capacity-checked node selection
+        const { nodes } = await callPteroBridge<{ nodes: BridgeNode[] }>("nodes.list")
+        const locId = mapping.eligible_location_ids?.[job.location]
+        const selectedNode = selectBestEligibleNode(nodes, {
+          eligibleNodeIds: mapping.eligible_node_ids,
+          eligibleLocationIds: locId ? [locId] : undefined,
+          requiredMemoryMb: Math.max(1024, Math.round(mapping.disk_mb / 5)),
+          requiredDiskMb: mapping.disk_mb,
+          requiredAllocations: 1,
+          strategy: mapping.allocation_strategy,
+        })
+        if (!selectedNode) {
+          await pool.query(
+            `UPDATE "provisioning_jobs" SET "status" = 'needs_capacity', "last_error" = 'No eligible node has free RAM, disk, and allocations.', "updated_at" = now() WHERE "id" = $1`,
+            [job.id]
+          )
+          continue
+        }
+
+        // 5. Create server via native ServerCreationService
+        const created = await callPteroBridge<{ server: BridgeServer }>("servers.create", {
+          externalId: job.external_id,
+          name: `${job.plan_id} — ${job.location}`,
+          ownerId: pteroUser.id,
+          nodeId: selectedNode.id,
+          eggId: mapping.egg_id,
+          memoryMb: Math.max(1024, Math.round(mapping.disk_mb / 5)),
+          diskMb: mapping.disk_mb,
+          cpuPercent: mapping.cpu_percent,
+          dockerImage: mapping.docker_image || undefined,
+          startup: mapping.startup || undefined,
+          environment: mapping.environment_json ?? {},
+          databases: mapping.databases,
+          backups: mapping.backups,
+          allocationLimit: 1 + mapping.extra_ports,
+        })
+        srv = created.server
+      }
+
+      // 6. Persist linked service & enqueue branded notification
+      const serviceId = job.service_id ?? generateId()
+      await pool.query(
+        `INSERT INTO "services" (
+           "id","user_id","invoice_id","product_kind","plan_id","service_name","location",
+           "status","billing_status","provisioning_status","runtime_status","suspension_reason_type",
+           "external_id","pterodactyl_server_id","pterodactyl_server_identifier","pterodactyl_node_id",
+           "connection_address","panel_url"
+         ) VALUES ($1,$2,$3,'minecraft',$4,$5,$6,'active','paid',$7,'offline','none',$8,$9,$10,$11,$12,$13)
+         ON CONFLICT ("external_id") DO UPDATE SET
+           "pterodactyl_server_id"=EXCLUDED."pterodactyl_server_id",
+           "pterodactyl_server_identifier"=EXCLUDED."pterodactyl_server_identifier",
+           "connection_address"=EXCLUDED."connection_address",
+           "provisioning_status"=EXCLUDED."provisioning_status",
+           "updated_at"=now()`,
+        [
+          serviceId,
+          job.user_id,
+          job.invoice_id,
+          job.plan_id,
+          srv.name,
+          job.location,
+          srv.installed ? "ready" : "installing",
+          job.external_id,
+          srv.id,
+          srv.identifier,
+          srv.nodeId,
+          srv.connectionAddress,
+          config.PTERODACTYL_PANEL_URL ? `${config.PTERODACTYL_PANEL_URL.replace(/\/+$/, "")}/server/${srv.identifier}` : null,
+        ]
+      )
+      await pool.query(
+        `UPDATE "provisioning_jobs"
+         SET "status" = 'completed', "install_status" = $2, "selected_node_id" = $3,
+             "selected_allocation_id" = $4, "pterodactyl_server_id" = $5,
+             "pterodactyl_server_identifier" = $6, "updated_at" = now()
+         WHERE "id" = $1`,
+        [job.id, srv.installed ? "ready" : "installing", srv.nodeId, srv.allocationId, srv.id, srv.identifier]
+      )
+
+      const { rows: uRows } = await pool.query<{ email: string; emailVerified: boolean }>(
+        `SELECT "email","emailVerified" FROM "user" WHERE "id" = $1 LIMIT 1`,
+        [job.user_id]
+      )
+      const { rows: dpRows } = await pool.query<{ discord_user_id: string }>(
+        `SELECT "discord_user_id" FROM "discord_profiles" WHERE "user_id" = $1 LIMIT 1`,
+        [job.user_id]
+      )
+      const evt = srv.installed ? "hosting.server_ready" : "hosting.install_started"
+      const payload = {
+        serviceId,
+        serviceName: srv.name,
+        connectionAddress: srv.connectionAddress,
+        location: job.location,
+        occurredAt: new Date().toISOString(),
+      }
+      if (uRows[0]?.email) {
+        await enqueueNotification({
+          idempotencyKey: `hosting:${evt}:email:${job.id}`,
+          domain: "hosting",
+          eventType: evt,
+          channel: "email",
+          recipientUserId: job.user_id,
+          recipientAddress: uRows[0].email,
+          payload,
+        })
+      }
+      if (dpRows[0]?.discord_user_id) {
+        await enqueueNotification({
+          idempotencyKey: `hosting:${evt}:discord:${job.id}`,
+          domain: "hosting",
+          eventType: evt,
+          channel: "discord_dm",
+          recipientUserId: job.user_id,
+          recipientAddress: dpRows[0].discord_user_id,
+          fallbackEmail: uRows[0]?.emailVerified ? uRows[0].email : null,
+          payload,
+        })
+      }
+      await recordAuditLog({
+        eventType: "provisioning.server_created",
+        targetId: serviceId,
+        metadata: { jobId: job.id, nodeId: srv.nodeId, serverId: srv.id },
+      })
+    } catch (err) {
+      const msg = (err as Error).message.slice(0, 300)
+      const retryBackoffSec = Math.min(900, 30 * Math.pow(2, job.attempts))
+      const finalFail = job.attempts >= job.max_attempts
+      await pool.query(
+        `UPDATE "provisioning_jobs"
+         SET "status" = $2, "last_error" = $3,
+             "next_retry_at" = CASE WHEN $4 THEN NULL ELSE now() + ($5::int * interval '1 second') END,
+             "updated_at" = now()
+         WHERE "id" = $1`,
+        [job.id, finalFail ? "failed" : "pending", msg, finalFail, retryBackoffSec]
+      )
+    }
+  }
+  return { processed }
+}
+
+export function startProvisioningWorkerLoop(): () => void {
+  let stopped = false
+  let running = false
+
+  const tick = async () => {
+    if (stopped || running) return
+    running = true
+    try {
+      await runProvisioningWorkerSweep()
+    } catch (err) {
+      console.error("[provisioning-worker] Sweep failed:", (err as Error).message)
+    } finally {
+      running = false
+    }
+  }
+
+  const infraTick = async () => {
+    if (stopped || !isBridgeConfigured()) return
+    try {
+      await syncPterodactylInfrastructure()
+    } catch {
+      // Quietly retry on next interval
+    }
+  }
+
+  console.log(
+    `[provisioning-worker] Initialized (bridge=${isBridgeConfigured() ? "connected" : "offline"}, provisioningEnabled=${config.PROVISIONING_ENABLED}).`
+  )
+  const initialInfra = setTimeout(() => void infraTick(), 8_000)
+  const infraInterval = setInterval(() => void infraTick(), 5 * 60_000)
+  const initialJob = setTimeout(() => void tick(), 12_000)
+  const jobInterval = setInterval(() => void tick(), 15_000)
+
+  return () => {
+    stopped = true
+    clearTimeout(initialInfra)
+    clearInterval(infraInterval)
+    clearTimeout(initialJob)
+    clearInterval(jobInterval)
+  }
+}

@@ -15,6 +15,7 @@ import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
 import { ownerRouter } from "./routes/owner.ts"
+import { ownerOpsRouter } from "./routes/owner-ops.ts"
 import { cashfreeWebhookHandler, paymentsRouter } from "./routes/payments.ts"
 import { serviceMgmtRouter } from "./routes/service-management.ts"
 import { profileRouter } from "./routes/profile.ts"
@@ -137,6 +138,7 @@ export function createApp() {
   app.use("/api", serviceMgmtRouter)
   app.use("/api", dashboardRouter)
   app.use("/api/owner", ownerRouter)
+  app.use("/api/owner", ownerOpsRouter)
   app.use("/api", protectedRouter)
 
   // Unknown API routes return JSON 404 (never fall through to SPA HTML)

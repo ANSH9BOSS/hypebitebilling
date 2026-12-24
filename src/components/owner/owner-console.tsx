@@ -1,5 +1,7 @@
 import {
   Activity,
+  Cpu,
+  Download,
   FileCode2,
   Globe2,
   LayoutDashboard,
@@ -21,6 +23,7 @@ import { DashboardShell, type DashboardShellUser } from "../dashboard/dashboard-
 
 type OwnerTab =
   | "storefront"
+  | "infrastructure"
   | "catalog"
   | "availability"
   | "activity"
@@ -33,12 +36,13 @@ type OwnerTab =
 
 const TABS: Array<{ id: OwnerTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: "storefront", label: "Storefront", icon: LayoutDashboard },
+  { id: "infrastructure", label: "Infrastructure", icon: Cpu },
   { id: "catalog", label: "Catalog", icon: Package },
   { id: "availability", label: "Availability", icon: Globe2 },
   { id: "activity", label: "Activity", icon: Activity },
   { id: "accounts", label: "Accounts", icon: Users },
   { id: "tickets", label: "Tickets", icon: Ticket },
-  { id: "payments", label: "Payments", icon: Wallet },
+  { id: "payments", label: "Payment Center", icon: Wallet },
   { id: "integrations", label: "Email & Discord", icon: Mail },
   { id: "provisioning", label: "Provisioning", icon: Server },
   { id: "coupons", label: "Coupons", icon: Tag },
@@ -82,18 +86,25 @@ export function OwnerConsoleView({
   const [availKey, setAvailKey] = React.useState("Delhi")
   const [availEnabled, setAvailEnabled] = React.useState(true)
   const [availReason, setAvailReason] = React.useState("")
+  const [ttlInput, setTtlInput] = React.useState("10")
+  const [txSearch, setTxSearch] = React.useState("")
+  const [txEnv, setTxEnv] = React.useState<"" | "production" | "sandbox">("")
 
   const loadTab = React.useCallback(async (target: OwnerTab) => {
     setLoading(true)
     setError(null)
+    const payQs = new URLSearchParams()
+    if (txSearch.trim()) payQs.set("q", txSearch.trim())
+    if (txEnv) payQs.set("env", txEnv)
     const endpointMap: Record<OwnerTab, string> = {
       storefront: "/api/owner/storefront",
+      infrastructure: "/api/owner/infrastructure",
       catalog: "/api/owner/catalog",
       availability: "/api/owner/availability",
       activity: "/api/owner/activity?limit=30",
       accounts: "/api/owner/accounts?limit=30",
       tickets: "/api/staff/tickets?limit=30",
-      payments: "/api/owner/payments",
+      payments: `/api/owner/payment-center${payQs.toString() ? `?${payQs.toString()}` : ""}`,
       integrations: "/api/owner/integrations",
       provisioning: "/api/owner/provisioning",
       coupons: "/api/owner/coupons",
@@ -105,13 +116,16 @@ export function OwnerConsoleView({
         setPayload({})
       } else {
         setPayload(res.data)
+        if (target === "payments" && res.data.invoiceExpirationTtlMinutes !== undefined) {
+          setTtlInput(String(res.data.invoiceExpirationTtlMinutes))
+        }
       }
     } catch {
       setError("Network error while loading Owner Console.")
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [txSearch, txEnv])
 
   React.useEffect(() => {
     void loadTab(tab)
@@ -401,7 +415,200 @@ export function OwnerConsoleView({
             </div>
           )}
 
-          {(tab === "catalog" || tab === "activity" || tab === "accounts" || tab === "tickets" || tab === "payments") && (
+          {tab === "infrastructure" && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-5">
+                <div className="space-y-1 text-sm">
+                  <p className="font-semibold text-foreground">
+                    Local Pterodactyl Bridge:{" "}
+                    <span className={(payload.bridge as { online?: boolean } | undefined)?.online ? "text-success" : "text-warning"}>
+                      {(payload.bridge as { online?: boolean } | undefined)?.online ? "Connected (Unix socket)" : "Offline"}
+                    </span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Locations: {((payload.locations as unknown[]) ?? []).length} · Nodes: {((payload.nodes as unknown[]) ?? []).length} · Eggs: {((payload.eggs as unknown[]) ?? []).length} · Auto-Provisioning: {payload.provisioningEnabled ? "Enabled" : "Safe Mode (Disabled)"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void act("/api/owner/infrastructure/sync", "POST", {}, "Infrastructure synced from local Pterodactyl bridge.")}
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground"
+                >
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <span>Sync infrastructure</span>
+                </button>
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-border bg-card p-5">
+                <h2 className="mb-3 text-sm font-semibold text-foreground">Discovered Nodes</h2>
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-muted-foreground">
+                      <th className="py-2 pr-3">ID</th>
+                      <th className="py-2 pr-3">Node</th>
+                      <th className="py-2 pr-3">Servers</th>
+                      <th className="py-2 pr-3">Free Allocs</th>
+                      <th className="py-2 pr-3">RAM (Used / Eff Max)</th>
+                      <th className="py-2 pr-3">Disk (Used / Eff Max)</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {((payload.nodes as Array<Record<string, unknown>>) ?? []).map((n) => (
+                      <tr key={String(n.id)}>
+                        <td className="py-2.5 pr-3 font-mono">{String(n.id)}</td>
+                        <td className="py-2.5 pr-3 font-medium text-foreground">{String(n.name)}</td>
+                        <td className="py-2.5 pr-3 font-mono">{String(n.server_count)}</td>
+                        <td className="py-2.5 pr-3 font-mono">{String(n.free_allocations)} / {String(n.total_allocations)}</td>
+                        <td className="py-2.5 pr-3 font-mono">{Math.round(Number(n.allocated_memory_mb) / 1024)}G / {Math.round(Number(n.effective_max_memory_mb) / 1024)}G</td>
+                        <td className="py-2.5 pr-3 font-mono">{Math.round(Number(n.allocated_disk_mb) / 1024)}G / {Math.round(Number(n.effective_max_disk_mb) / 1024)}G</td>
+                        <td className="py-2.5">
+                          <span className={`rounded-full border px-2 py-0.5 text-[11px] ${n.maintenance_mode ? "border-warning/35 bg-warning/10 text-warning" : "border-success/35 bg-success/10 text-success"}`}>
+                            {n.maintenance_mode ? "Maintenance" : "Available"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {tab === "payments" && (() => {
+            const metrics = (payload.metrics as Record<string, number> | undefined) ?? {}
+            const gateway = (payload.gateway as Record<string, unknown> | undefined) ?? {}
+            const txs = (payload.transactions as Array<Record<string, unknown>> | undefined) ?? []
+            const webhooks = (payload.webhooks as Array<Record<string, unknown>> | undefined) ?? []
+            const exceptions = (payload.exceptions as Array<Record<string, unknown>> | undefined) ?? []
+            return (
+              <div className="space-y-5">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-2xl border border-border bg-card p-4">
+                    <p className="text-xs text-muted-foreground">Total Verified Revenue (Prod)</p>
+                    <p className="mt-1 text-xl font-semibold text-foreground">{formatINR((metrics.totalRevenuePaise ?? 0) / 100)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-border bg-card p-4">
+                    <p className="text-xs text-muted-foreground">Today&apos;s Revenue (Prod)</p>
+                    <p className="mt-1 text-xl font-semibold text-foreground">{formatINR((metrics.todayRevenuePaise ?? 0) / 100)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-border bg-card p-4">
+                    <p className="text-xs text-muted-foreground">Monthly Revenue (Prod)</p>
+                    <p className="mt-1 text-xl font-semibold text-foreground">{formatINR((metrics.monthlyRevenuePaise ?? 0) / 100)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-border bg-card p-4">
+                    <p className="text-xs text-muted-foreground">Refunds / Coupon Discounts</p>
+                    <p className="mt-1 text-sm font-semibold text-foreground">
+                      {formatINR((metrics.refundTotalPaise ?? 0) / 100)} / {formatINR((metrics.couponDiscountPaise ?? 0) / 100)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-5 lg:grid-cols-2">
+                  <div className="rounded-2xl border border-border bg-card p-5 text-xs space-y-1.5">
+                    <h2 className="text-sm font-semibold text-foreground">Cashfree Gateway Health</h2>
+                    <p>Mode: <strong className="font-mono">{String(gateway.mode ?? "sandbox")}</strong> · API: <span className="font-mono">{String(gateway.apiVersion ?? "2025-01-01")}</span></p>
+                    <p>Live Latch: <strong>{gateway.liveLatchEnabled ? "ON" : "OFF (Safe)"}</strong> · Active: <strong>{gateway.active ? "Yes" : "No"}</strong></p>
+                    <p>Success: {metrics.successCount ?? 0} · Failed: {metrics.failedCount ?? 0} · Pending Orders: {metrics.pendingOrdersCount ?? 0} · Expired Invoices: {metrics.expiredInvoicesCount ?? 0} · Exceptions: {metrics.flaggedCount ?? 0}</p>
+                    <p className="break-all text-muted-foreground">Webhook: <code className="font-mono">{String(gateway.webhookUrl ?? "")}</code></p>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void act("/api/owner/settings/invoice-expiration", "PUT", { ttlMinutes: Math.max(0, Math.round(Number(ttlInput))) }, "Invoice expiration TTL updated.")
+                    }}
+                    className="rounded-2xl border border-border bg-card p-5 space-y-3"
+                  >
+                    <h2 className="text-sm font-semibold text-foreground">Checkout Invoice Expiration TTL</h2>
+                    <p className="text-xs text-muted-foreground">Non-destructive expiry in minutes (0 disables). Renewal invoices are always excluded.</p>
+                    <div className="flex gap-2">
+                      <input type="number" min={0} max={10080} value={ttlInput} onChange={(e) => setTtlInput(e.target.value)} className="h-9 w-28 rounded-xl border border-input bg-background px-3 text-sm" />
+                      <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Save TTL</button>
+                      <a href="/api/owner/payment-center/export.csv" className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium">
+                        <Download className="size-3.5" aria-hidden="true" />
+                        <span>CSV</span>
+                      </a>
+                    </div>
+                  </form>
+                </div>
+
+                {exceptions.length > 0 && (
+                  <div className="rounded-2xl border border-warning/40 bg-warning/10 p-5 text-xs">
+                    <h2 className="text-sm font-semibold text-warning">Reconciliation Exceptions ({exceptions.length})</h2>
+                    <ul className="mt-2 space-y-1.5">
+                      {exceptions.map((ex) => (
+                        <li key={String(ex.id)} className="font-mono">
+                          {String(ex.invoice_number)} · {String(ex.provider_payment_id)} · {formatINR(Number(ex.amount_paise) / 100)} — {String(ex.flag_reason)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="rounded-2xl border border-border bg-card p-5">
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
+                    <h2 className="mr-auto text-sm font-semibold text-foreground">Transactions</h2>
+                    <input value={txSearch} onChange={(e) => setTxSearch(e.target.value)} placeholder="Search invoice / email / payment ID" className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs" />
+                    <select value={txEnv} onChange={(e) => setTxEnv(e.target.value as "" | "production" | "sandbox")} className="h-8 rounded-lg border border-input bg-background px-2 text-xs">
+                      <option value="">All envs</option>
+                      <option value="production">Production</option>
+                      <option value="sandbox">Sandbox</option>
+                    </select>
+                    <button type="button" onClick={() => void loadTab("payments")} className="h-8 rounded-lg border border-border bg-background px-3 text-xs font-medium">Filter</button>
+                  </div>
+                  {txs.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No verified payment transactions recorded yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[640px] text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-border text-muted-foreground">
+                            <th className="py-2 pr-3">Invoice</th>
+                            <th className="py-2 pr-3">Customer</th>
+                            <th className="py-2 pr-3">Env</th>
+                            <th className="py-2 pr-3">Amount</th>
+                            <th className="py-2 pr-3">Status</th>
+                            <th className="py-2">Payment ID</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {txs.map((t) => (
+                            <tr key={String(t.id)}>
+                              <td className="py-2 pr-3 font-mono">{String(t.invoice_number)}</td>
+                              <td className="py-2 pr-3">{String(t.customer_email)}</td>
+                              <td className="py-2 pr-3 font-mono">{String(t.environment)}</td>
+                              <td className="py-2 pr-3 font-semibold">{formatINR(Number(t.amount_paise) / 100)}</td>
+                              <td className="py-2 pr-3">{String(t.status)}</td>
+                              <td className="py-2 font-mono">{String(t.provider_payment_id)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-border bg-card p-5 text-xs">
+                  <h2 className="mb-2 text-sm font-semibold text-foreground">Webhook Delivery History ({webhooks.length})</h2>
+                  {webhooks.length === 0 ? (
+                    <p className="text-muted-foreground">No webhook deliveries yet.</p>
+                  ) : (
+                    <ul className="divide-y divide-border">
+                      {webhooks.slice(0, 15).map((w) => (
+                        <li key={String(w.id)} className="flex flex-wrap justify-between gap-2 py-2 font-mono">
+                          <span>{String(w.event_type)} ({String(w.environment)})</span>
+                          <span>{String(w.outcome)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )
+          })()}
+
+          {(tab === "catalog" || tab === "activity" || tab === "accounts" || tab === "tickets") && (
             <div className="rounded-2xl border border-border bg-card p-5">
               <div className="mb-3 flex items-center gap-2">
                 <FileCode2 className="size-4 text-silver/80" aria-hidden="true" />

@@ -31,6 +31,7 @@ interface InvoiceRow {
   amount_due_paise: number
   currency: string
   plan_name: string
+  plan_id?: string
   location: string
   customer_email: string
   customer_name: string
@@ -307,13 +308,13 @@ export async function applyVerifiedCashfreePayment(input: {
             )
           }
         }
-      } else if (config.PROVISIONING_ENABLED) {
-        // One idempotent provisioning job per paid invoice item (only when PROVISIONING_ENABLED=true)
+      } else if (order.environment === "production" && config.PROVISIONING_ENABLED) {
+        // STRICT ISOLATION: ONLY verified PRODUCTION payments can create provisioning jobs!
         await client.query(
-          `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","external_id","plan_id","location","status")
-           VALUES ($1,$2,$3,'provision',$4,$5,$6,'pending')
+          `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","environment","external_id","plan_id","location","status")
+           VALUES ($1,$2,$3,'provision','production',$4,$5,$6,'pending')
            ON CONFLICT ("external_id") DO NOTHING`,
-          [generateId(), inv.id, inv.user_id, `hb-inv-${inv.id}`, inv.plan_name, inv.location]
+          [generateId(), inv.id, inv.user_id, `hb-inv-${inv.id}`, inv.plan_id ?? inv.plan_name, inv.location]
         )
       }
 
@@ -397,6 +398,10 @@ paymentsRouter.post(
     }
     if (inv.status === "paid") {
       res.status(409).json({ error: "This invoice is already paid.", code: "ALREADY_PAID" })
+      return
+    }
+    if (inv.status === "expired") {
+      res.status(409).json({ error: "This invoice has expired. Start a new checkout to continue.", code: "INVOICE_EXPIRED" })
       return
     }
     if (inv.status !== "awaiting_payment") {
@@ -638,11 +643,11 @@ export async function cashfreeWebhookHandler(req: Request, res: Response): Promi
 
   const pool = getPool()
   const { rows: insertedEvent } = await pool.query<{ id: string }>(
-    `INSERT INTO "webhook_events" ("id", "provider", "dedup_key", "event_type", "signature_valid", "outcome")
-     VALUES ($1, 'cashfree', $2, $3, true, 'received')
+    `INSERT INTO "webhook_events" ("id", "provider", "environment", "order_id", "dedup_key", "event_type", "signature_valid", "outcome", "http_status")
+     VALUES ($1, 'cashfree', $2, $3, $4, $5, true, 'received', 200)
      ON CONFLICT ("dedup_key") DO NOTHING
      RETURNING "id"`,
-    [generateId(), dedupKey, eventType]
+    [generateId(), config.CASHFREE_ENV, orderId || null, dedupKey, eventType]
   )
 
   if (insertedEvent.length === 0) {
@@ -652,6 +657,37 @@ export async function cashfreeWebhookHandler(req: Request, res: Response): Promi
   const eventRowId = insertedEvent[0].id
 
   try {
+    // Handle Cashfree refund webhooks explicitly
+    if (eventType.includes("REFUND")) {
+      const refObj = (data.refund ?? {}) as Record<string, unknown>
+      const refId = refObj.cf_refund_id != null ? String(refObj.cf_refund_id) : ""
+      const refAmtPaise = inrToPaise(refObj.refund_amount) ?? 0
+      const refStatus = String(refObj.refund_status ?? "pending").toLowerCase()
+      if (refId) {
+        const { rows: ordRow } = await pool.query<{ invoice_id: string; environment: string }>(
+          `SELECT "invoice_id","environment" FROM "payment_orders" WHERE "order_id" = $1 LIMIT 1`,
+          [orderId]
+        )
+        await pool.query(
+          `INSERT INTO "refunds" ("id","invoice_id","environment","provider","provider_refund_id","amount_paise","status","reason")
+           VALUES ($1,$2,$3,'cashfree',$4,$5,$6,$7)
+           ON CONFLICT ("provider_refund_id") DO UPDATE SET "status"=EXCLUDED."status","updated_at"=now()`,
+          [
+            generateId(),
+            ordRow[0]?.invoice_id ?? null,
+            ordRow[0]?.environment ?? config.CASHFREE_ENV,
+            refId,
+            refAmtPaise,
+            refStatus,
+            typeof refObj.refund_note === "string" ? refObj.refund_note.slice(0, 200) : null,
+          ]
+        )
+      }
+      await pool.query(`UPDATE "webhook_events" SET "outcome" = 'refund_recorded', "processed_at" = now() WHERE "id" = $1`, [eventRowId])
+      res.status(200).json({ ok: true, outcome: "refund_recorded" })
+      return
+    }
+
     if (!orderId || !cfPaymentId || !paymentStatus) {
       await pool.query(
         `UPDATE "webhook_events" SET "outcome" = 'ignored_missing_fields', "processed_at" = now() WHERE "id" = $1`,
