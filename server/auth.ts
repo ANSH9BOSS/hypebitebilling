@@ -160,13 +160,14 @@ export const auth = betterAuth({
     maxPasswordLength: 128,
     resetPasswordTokenExpiresIn: config.PASSWORD_RESET_EXPIRES_IN_SECONDS,
     revokeSessionsOnPasswordReset: true,
-    sendResetPassword: async ({ user, url }) => {
-      // Force canonical public HTTPS origin and point to our frontend /reset-password page
-      const parsed = new URL(url, config.canonicalAppUrl)
-      const token = parsed.searchParams.get("token")
+    sendResetPassword: async ({ user, url, token }) => {
+      // Force canonical public HTTPS origin and point directly to our frontend /reset-password page
       const resetUrl = token
         ? `${config.canonicalAppUrl}/reset-password?token=${encodeURIComponent(token)}`
-        : `${config.canonicalAppUrl}${parsed.pathname}${parsed.search}`
+        : (() => {
+            const parsed = new URL(url, config.canonicalAppUrl)
+            return `${config.canonicalAppUrl}${parsed.pathname}${parsed.search}`
+          })()
       const bucket = Math.floor(Date.now() / 60_000)
       await enqueueNotification({
         idempotencyKey: `auth:reset_req:${user.id}:${bucket}`,
