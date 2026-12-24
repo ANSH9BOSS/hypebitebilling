@@ -57,6 +57,8 @@ const envSchema = z.object({
   WORKER_BATCH_SIZE: z.coerce.number().int().positive().default(10),
   WORKER_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   WORKER_LOCK_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(120),
+  // Auto-delete unpaid invoices older than N minutes (0 disables cleanup)
+  PENDING_INVOICE_TTL_MINUTES: z.coerce.number().int().min(0).default(10),
 
   // Frontend dev CORS origin (optional; production serves SPA same-origin)
   CORS_ALLOWED_ORIGINS: z.string().optional(),

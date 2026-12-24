@@ -1,6 +1,7 @@
 import { config } from "./config.ts"
 import { runMigrations } from "./db/migrate.ts"
 import { closePool } from "./db/pool.ts"
+import { startPendingInvoiceCleanupLoop } from "./jobs/pending-invoice-cleanup.ts"
 import { startDiscordPresence } from "./notifications/discord-presence.ts"
 import { startNotificationWorkerLoop } from "./notifications/worker.ts"
 
@@ -10,11 +11,13 @@ async function main() {
   }
 
   const stopWorker = startNotificationWorkerLoop()
+  const stopCleanup = startPendingInvoiceCleanupLoop()
   const stopPresence = startDiscordPresence()
 
   const shutdown = async (signal: string) => {
     console.log(`[worker] Received ${signal}, stopping...`)
     stopPresence()
+    stopCleanup()
     stopWorker()
     await closePool()
     process.exit(0)
