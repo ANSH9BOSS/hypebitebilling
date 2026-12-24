@@ -17,6 +17,14 @@ import { enqueueNotification } from "../notifications/outbox.ts"
 
 export const accountRouter = Router()
 
+function forwardSetCookies(headers: Headers | undefined, res: Response): void {
+  if (!headers) return
+  const cookies = typeof headers.getSetCookie === "function" ? headers.getSetCookie() : []
+  for (const cookie of cookies) {
+    res.append("Set-Cookie", cookie)
+  }
+}
+
 const mfaLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 12,
@@ -231,7 +239,7 @@ accountRouter.post(
         body: {
           currentPassword: parsed.data.currentPassword,
           newPassword: parsed.data.newPassword,
-          revokeOtherSessions: true,
+          revokeOtherSessions: false,
         },
       })
     } catch {
@@ -239,6 +247,8 @@ accountRouter.post(
       return
     }
 
+    // Revoke every other session explicitly while preserving current session's mfaVerified & authMethod
+    await getPool().query(`DELETE FROM "session" WHERE "userId" = $1 AND "id" <> $2`, [ctx.user.id, ctx.session.id])
     await getPool().query(`UPDATE "session" SET "recentAuthAt" = now(), "updatedAt" = now() WHERE "id" = $1`, [
       ctx.session.id,
     ])
@@ -354,14 +364,18 @@ accountRouter.post(
     }
 
     try {
-      await auth.api.verifyTOTP({
+      const verifyRes = await auth.api.verifyTOTP({
         headers: fromNodeHeaders(req.headers),
         body: { code: parsed.data.code },
+        returnHeaders: true,
       })
-      await auth.api.disableTwoFactor({
+      forwardSetCookies(verifyRes.headers, res)
+      const disableRes = await auth.api.disableTwoFactor({
         headers: fromNodeHeaders(req.headers),
         body: { password: parsed.data.password },
+        returnHeaders: true,
       })
+      forwardSetCookies(disableRes.headers, res)
     } catch {
       res.status(401).json({ error: "Verification failed. Check your password and 6-digit code." })
       return
@@ -419,10 +433,12 @@ accountRouter.post(
     }
 
     try {
-      await auth.api.verifyTOTP({
+      const verifyRes = await auth.api.verifyTOTP({
         headers: fromNodeHeaders(req.headers),
         body: { code: parsed.data.code },
+        returnHeaders: true,
       })
+      forwardSetCookies(verifyRes.headers, res)
       const regenerated = await auth.api.generateBackupCodes({
         headers: fromNodeHeaders(req.headers),
         body: { password: parsed.data.password },
@@ -568,10 +584,13 @@ accountRouter.post("/mfa/enroll", mfaLimiter, requireAuth, async (req, res) => {
   }
 
   try {
-    const result = await auth.api.enableTwoFactor({
+    const enrollRes = await auth.api.enableTwoFactor({
       headers: fromNodeHeaders(req.headers),
       body: { password: parsed.data.password },
+      returnHeaders: true,
     })
+    forwardSetCookies(enrollRes.headers, res)
+    const result = enrollRes.response
 
     if (!("totpURI" in result)) {
       res.status(400).json({ error: "TOTP authenticator enrollment is unavailable." })
@@ -608,14 +627,24 @@ accountRouter.post("/mfa/confirm", mfaLimiter, requireAuth, async (req, res) => 
   }
 
   try {
-    await auth.api.verifyTOTP({
+    const verifyRes = await auth.api.verifyTOTP({
       headers: fromNodeHeaders(req.headers),
       body: { code: parsed.data.code },
+      returnHeaders: true,
     })
+    forwardSetCookies(verifyRes.headers, res)
 
+    // Better Auth's replaceSession may have rotated the session row ID when enabling 2FA
     await getPool().query(
-      `UPDATE "session" SET "mfaVerified" = true, "recentAuthAt" = now(), "updatedAt" = now() WHERE "id" = $1`,
-      [ctx.session.id]
+      `UPDATE "session"
+       SET "mfaVerified" = true, "recentAuthAt" = now(), "updatedAt" = now()
+       WHERE "id" = (
+         SELECT "id" FROM "session"
+         WHERE "userId" = $1 AND "expiresAt" > now()
+         ORDER BY "createdAt" DESC
+         LIMIT 1
+       )`,
+      [ctx.user.id]
     )
     await recordAuditLog({
       userId: ctx.user.id,
