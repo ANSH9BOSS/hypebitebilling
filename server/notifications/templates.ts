@@ -421,6 +421,13 @@ function buildPlanLabel(payload: Record<string, unknown>): string | undefined {
   return product ?? plan
 }
 
+function resolveAmountInr(payload: Record<string, unknown>): string {
+  if (typeof payload.amountPaise === "number" && Number.isFinite(payload.amountPaise)) {
+    return formatInr(payload.amountPaise / 100)
+  }
+  return formatInr(payload.amountInr ?? payload.amount)
+}
+
 export const SUPPORTED_DISCORD_EVENTS = [
   "auth.signin",
   "auth.discord_linked",
@@ -551,9 +558,10 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
     }
 
     case "billing.invoice_created":
+    case "billing.invoice_issued":
     case "billing.invoice_unpaid": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const dueDate = formatDateOnly(payload.dueDate)
       const url = resolveInvoiceActionUrl(payload, invoiceNumber)
@@ -578,7 +586,7 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
     case "billing.invoice_paid":
     case "billing.payment_received": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const paidAt = formatDateOnly(payload.paidAt) ?? time.display
       const url = resolveInvoiceActionUrl(payload, invoiceNumber)
@@ -604,7 +612,7 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
 
     case "billing.payment_failed": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const dueDate = formatDateOnly(payload.dueDate)
       const reason = pickText(payload, ["reason"])
@@ -632,7 +640,7 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
 
     case "billing.invoice_refunded": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const refundedAt = formatDateOnly(payload.refundedAt) ?? time.display
       const referenceId = pickText(payload, ["referenceId", "refundId"])
@@ -955,9 +963,10 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
     }
 
     case "billing.invoice_created":
+    case "billing.invoice_issued":
     case "billing.invoice_unpaid": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const dueDate = formatDateOnly(payload.dueDate)
       const name = pickText(payload, ["customerName", "name"])
@@ -986,7 +995,7 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
     case "billing.invoice_paid":
     case "billing.payment_received": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const paidAt = formatDateOnly(payload.paidAt) ?? time.display
       const paymentMethod = pickText(payload, ["paymentMethod"])
@@ -1018,7 +1027,7 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
 
     case "billing.payment_failed": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const dueDate = formatDateOnly(payload.dueDate)
       const reason = pickText(payload, ["reason"])
@@ -1050,7 +1059,7 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
 
     case "billing.invoice_refunded": {
       const invoiceNumber = pickText(payload, ["invoiceNumber", "invoiceId"]) ?? "Invoice"
-      const amount = formatInr(payload.amountInr ?? payload.amount)
+      const amount = resolveAmountInr(payload)
       const service = buildPlanLabel(payload)
       const refundedAt = formatDateOnly(payload.refundedAt) ?? time.display
       const referenceId = pickText(payload, ["referenceId", "refundId"])

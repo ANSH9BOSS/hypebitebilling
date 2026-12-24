@@ -1,445 +1,387 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- *
- * HypeBite Hosting — Authentication & Account Security Console
- * Preserves the frosted-glass Split Field by @renderloop (https://21st.dev/@renderloop/components/split-field).
- */
-
-import { AnimatePresence, motion, MotionConfig, useReducedMotion } from "motion/react"
+import { AnimatePresence, motion, MotionConfig } from "motion/react"
 import * as React from "react"
+import {
+  storefrontApi,
+  type AuthUser,
+  type InvoiceRecord,
+  type OrderSelection,
+} from "./api"
 import { AccountSecurityView } from "./components/auth/account-security"
 import {
   DiscordPendingEmailCard,
   ForgotPasswordCard,
   OnboardingCard,
   ResetPasswordCard,
-  SignupCard,
   VerifyEmailCard,
 } from "./components/auth/auth-pages"
-import { StatusBanner } from "./components/auth/auth-shell"
 import { ProtectedSubView } from "./components/auth/role-views"
-import { DiscordIcon, HypeBiteWordmark } from "./components/brand"
-import { SplitField } from "./components/ui/split-field"
-import {
-  apiJson,
-  authClient,
-  MOCK_AUTH_ENABLED,
-  sanitizeNextPath,
-  type MeResponse,
-  type PendingDiscordPayload,
-} from "./lib/auth-client"
+import { apiJson, sanitizeNextPath, type MeResponse, type PendingDiscordPayload } from "./lib/auth-client"
+import { Footer } from "./components/layout/footer"
+import { Navbar } from "./components/layout/navbar"
+import { AuthPage } from "./components/pages/auth-page"
+import { CheckoutPage } from "./components/pages/checkout-page"
+import { DiscordBotsPage } from "./components/pages/discord-bots-page"
+import { GameDetailPage, GamesDirectoryPage } from "./components/pages/games-page"
+import { HourlyLabPage } from "./components/pages/hourly-lab-page"
+import { InvoicesPage } from "./components/pages/invoices-page"
+import { LandingPage } from "./components/pages/landing-page"
+import { MinecraftPage } from "./components/pages/minecraft-page"
+import { VpsPage } from "./components/pages/vps-page"
+import { HoloMosaic } from "./components/ui/holo-mosaic"
+import type { MinecraftTierId, VpsCategoryId } from "./catalog/types"
+import { useRouter } from "./router"
+import { ThemeProvider, useTheme } from "./theme"
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+function AppBackground() {
+  const { resolved } = useTheme()
+  const isLight = resolved === "porcelain"
 
-const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-const discordButton = `flex h-12 w-full items-center justify-center gap-2.5 rounded-xl bg-discord px-4 text-[15px] font-medium text-discord-foreground shadow-[inset_0_1px_0_0_rgb(255_255_255/0.2)] transition-[filter,transform,opacity] duration-200 hover:brightness-110 active:brightness-95 disabled:pointer-events-none disabled:opacity-65 whitespace-nowrap ${focusRing}`
-
-function usePathname() {
-  const [loc, setLoc] = React.useState(() => ({
-    pathname: window.location.pathname,
-    search: window.location.search,
-  }))
-
-  React.useEffect(() => {
-    const onPop = () => setLoc({ pathname: window.location.pathname, search: window.location.search })
-    window.addEventListener("popstate", onPop)
-    return () => window.removeEventListener("popstate", onPop)
-  }, [])
-
-  const navigate = React.useCallback((to: string, replace = false) => {
-    const url = new URL(to, window.location.origin)
-    const target = `${url.pathname}${url.search}${url.hash}`
-    if (replace) window.history.replaceState(null, "", target)
-    else window.history.pushState(null, "", target)
-    setLoc({ pathname: url.pathname, search: url.search })
-  }, [])
-
-  return { ...loc, navigate }
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-0 bg-background"
+    >
+      <HoloMosaic
+        color={isLight ? "#faf9f6" : "#08080a"}
+        metalColor={isLight ? "#8891a4" : "#e8ebf1"}
+        spectrum={isLight ? "cool" : "full"}
+        tileSize={1}
+        gap={0.08}
+        scatter={0.3}
+        tilt={0.35}
+        saturation={isLight ? 0.14 : 0.1}
+        intensity={isLight ? 0.65 : 1.1}
+        ripple={0.6}
+        glitter={isLight ? 0.35 : 0.72}
+        sheen={isLight ? 0.4 : 0.68}
+        grain={isLight ? 0.05 : 0.07}
+        speed={0.45}
+        opacity={isLight ? 0.45 : 0.65}
+        lightMode={isLight}
+        intro={true}
+        mouseInteraction={true}
+        flipOnClick={true}
+      />
+    </div>
+  )
 }
 
-const DISCORD_ERRORS: Record<string, string> = {
-  discord_canceled: "Discord sign-in was canceled.",
-  discord_invalid_state: "Discord sign-in expired. Please try again.",
-  discord_exchange_failed: "Could not complete Discord sign-in. Try again.",
-  discord_not_configured: "Discord OAuth credentials are not configured on this server yet.",
-  discord_conflict: "That Discord account is already linked to a different HypeBite account.",
-  discord_signup_failed: "Could not create your account with Discord. Please try again.",
-  discord_unavailable: "Discord sign-in is temporarily unavailable.",
+const PENDING_ORDER_KEY = "hb_pending_order_v1"
+
+function loadPendingOrder(): OrderSelection | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_ORDER_KEY)
+    if (!raw) return null
+    return JSON.parse(raw) as OrderSelection
+  } catch {
+    return null
+  }
+}
+
+function savePendingOrder(order: OrderSelection | null) {
+  if (typeof window === "undefined") return
+  try {
+    if (order) {
+      window.sessionStorage.setItem(PENDING_ORDER_KEY, JSON.stringify(order))
+    } else {
+      window.sessionStorage.removeItem(PENDING_ORDER_KEY)
+    }
+  } catch {
+    // Ignore restricted sessionStorage contexts
+  }
 }
 
 export default function App() {
-  const reduced = useReducedMotion()
-  const { pathname, search, navigate } = usePathname()
-  const query = React.useMemo(() => new URLSearchParams(search), [search])
-  const nextPath = sanitizeNextPath(query.get("next"), "/dashboard")
-
-  const [me, setMe] = React.useState<MeResponse | null>(null)
-  const [loadingMe, setLoadingMe] = React.useState(!MOCK_AUTH_ENABLED)
+  const { pathname, searchParams, navigate } = useRouter()
+  const [user, setUser] = React.useState<AuthUser | null>(null)
+  const [meResponse, setMeResponse] = React.useState<MeResponse | null>(null)
   const [pendingDiscord, setPendingDiscord] = React.useState<PendingDiscordPayload | null>(null)
-  const [mockSignedIn, setMockSignedIn] = React.useState(false)
-  const [round, setRound] = React.useState(0)
-  const [shown, setShown] = React.useState(true)
-  const [notice, setNotice] = React.useState("")
-  const noticeTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [invoices, setInvoices] = React.useState<InvoiceRecord[]>([])
+  const [pendingOrder, setPendingOrder] = React.useState<OrderSelection | null>(() =>
+    loadPendingOrder()
+  )
+  const [selectedMinecraftSlug, setSelectedMinecraftSlug] = React.useState<string>("mars")
 
-  const say = (text: string) => {
-    setNotice(text)
-    clearTimeout(noticeTimer.current)
-    noticeTimer.current = setTimeout(() => setNotice(""), 3200)
-  }
-
-  React.useEffect(() => () => clearTimeout(noticeTimer.current), [])
-
-  const refreshMe = React.useCallback(async () => {
-    if (MOCK_AUTH_ENABLED) return
-    const res = await apiJson<MeResponse>("/api/auth/me")
-    if (res.ok) setMe(res.data)
-    setLoadingMe(false)
+  const refreshAuthState = React.useCallback(async () => {
+    try {
+      const sessionUser = await storefrontApi.getSession()
+      setUser(sessionUser)
+      if (!storefrontApi.isPreviewMode) {
+        const meRes = await apiJson<MeResponse>("/api/auth/me")
+        if (meRes.ok) setMeResponse(meRes.data)
+        const pendingRes = await apiJson<{ pending: PendingDiscordPayload | null }>("/api/auth/discord/pending")
+        if (pendingRes.ok) setPendingDiscord(pendingRes.data.pending)
+      }
+      if (sessionUser) {
+        const list = await storefrontApi.listInvoices()
+        setInvoices(list)
+      } else {
+        setInvoices([])
+      }
+    } catch {
+      // Keep unauthenticated clean state on startup error
+    }
   }, [])
 
-  const refreshPendingDiscord = React.useCallback(async () => {
-    if (MOCK_AUTH_ENABLED) return
-    const res = await apiJson<{ pending: PendingDiscordPayload | null }>("/api/auth/discord/pending")
-    if (res.ok) setPendingDiscord(res.data.pending)
-  }, [])
-
+  // Hydrate auth session and persisted invoices on mount
   React.useEffect(() => {
-    void refreshMe()
-    void refreshPendingDiscord()
-  }, [refreshMe, refreshPendingDiscord])
+    void refreshAuthState()
+  }, [refreshAuthState])
 
-  const signedIn = MOCK_AUTH_ENABLED ? mockSignedIn : Boolean(me?.authenticated && me?.onboardingComplete)
+  const handleSelectOrder = React.useCallback(
+    (order: OrderSelection) => {
+      setPendingOrder(order)
+      savePendingOrder(order)
+      navigate("/checkout")
+    },
+    [navigate]
+  )
+
+  const handleInvoiceCreated = React.useCallback((invoice: InvoiceRecord) => {
+    setInvoices((prev) => {
+      const exists = prev.some((i) => i.id === invoice.id)
+      return exists ? prev : [invoice, ...prev]
+    })
+    setPendingOrder(null)
+    savePendingOrder(null)
+  }, [])
+
+  const handleAuthComplete = React.useCallback(
+    async (signedInUser: AuthUser, destination: string) => {
+      setUser(signedInUser)
+      try {
+        const list = await storefrontApi.listInvoices()
+        setInvoices(list)
+      } catch {
+        // Ignore transient list fetch failure during redirect
+      }
+      navigate(destination, { replace: true })
+    },
+    [navigate]
+  )
 
   const handleSignOut = React.useCallback(async () => {
-    if (MOCK_AUTH_ENABLED) {
-      setShown(false)
-      setRound((r) => r + 1)
-      setMockSignedIn(false)
-      requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)))
-      return
-    }
-    await authClient.signOut()
-    setShown(false)
-    setRound((r) => r + 1)
-    await refreshMe()
-    navigate("/login", true)
-    requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)))
-  }, [navigate, refreshMe])
+    await storefrontApi.signOut()
+    setUser(null)
+    setInvoices([])
+    navigate("/")
+  }, [navigate])
 
-  // Route guards once session state is loaded
-  React.useEffect(() => {
-    if (MOCK_AUTH_ENABLED || loadingMe || !me) return
+  const renderRoute = () => {
     if (pathname === "/") {
-      if (me.authenticated) {
-        navigate(me.onboardingComplete ? nextPath : `/onboarding?next=${encodeURIComponent(nextPath)}`, true)
-      }
-      return
+      return <LandingPage isSignedIn={Boolean(user)} />
     }
-    if ((pathname === "/dashboard" || pathname === "/checkout" || pathname === "/staff" || pathname === "/admin") && !me.authenticated) {
-      navigate(`/login?next=${encodeURIComponent(pathname + search)}`, true)
-      return
-    }
+
     if (
-      (pathname === "/dashboard" || pathname === "/checkout" || pathname === "/staff" || pathname === "/admin") &&
-      me.authenticated &&
-      !me.onboardingComplete
+      pathname === "/minecraft" ||
+      pathname === "/minecraft/budget" ||
+      pathname === "/minecraft/standard" ||
+      pathname === "/minecraft/premium"
     ) {
-      navigate(`/onboarding?next=${encodeURIComponent(pathname + search)}`, true)
-      return
-    }
-    if (pathname === "/account/security" && !me.authenticated) {
-      navigate(`/login?next=${encodeURIComponent("/account/security")}`, true)
-    }
-  }, [loadingMe, me, pathname, search, nextPath, navigate])
-
-  const finishAuthNavigation = React.useCallback(async () => {
-    if (MOCK_AUTH_ENABLED) {
-      setMockSignedIn(true)
-      return
-    }
-    const res = await apiJson<MeResponse>("/api/auth/me")
-    if (res.ok) setMe(res.data)
-
-    // If the user came from Discord matching an existing account, explicitly link now that they authenticated.
-    if (query.get("link_discord") === "1" || pendingDiscord?.kind === "match_existing") {
-      const linkRes = await apiJson<{ ok?: boolean; next?: string; error?: string }>("/api/auth/discord/link-existing", {
-        method: "POST",
-      })
-      await refreshPendingDiscord()
-      await refreshMe()
-      if (linkRes.ok) {
-        say("Discord account linked!")
-        navigate(linkRes.data.next ?? nextPath)
-        return
-      }
-      if (linkRes.data.error) say(linkRes.data.error)
+      const tier: MinecraftTierId =
+        pathname === "/minecraft/standard"
+          ? "standard"
+          : pathname === "/minecraft/premium"
+            ? "premium"
+            : "budget"
+      return (
+        <MinecraftPage
+          tier={tier}
+          selectedSlug={selectedMinecraftSlug}
+          onSelectedSlugChange={setSelectedMinecraftSlug}
+          onTierChange={(nextTier) => navigate(`/minecraft/${nextTier}`)}
+          onSelectOrder={handleSelectOrder}
+        />
+      )
     }
 
-    if (res.ok && res.data.authenticated) {
-      if (res.data.onboardingComplete) {
-        navigate(nextPath)
-      } else {
-        navigate(`/onboarding?next=${encodeURIComponent(nextPath)}`)
-      }
+    if (pathname === "/minecraft/testing") {
+      return <HourlyLabPage onSelectOrder={handleSelectOrder} />
     }
-  }, [nextPath, navigate, pendingDiscord, query, refreshMe, refreshPendingDiscord])
 
-  // Dedicated full-page authenticated views (no fake demo dashboard)
-  if (
-    !MOCK_AUTH_ENABLED &&
-    me?.authenticated &&
-    (pathname === "/account/security" || (signedIn && (pathname === "/dashboard" || pathname === "/")))
-  ) {
-    return (
-      <MotionConfig reducedMotion="user">
+    if (pathname === "/discord-bots") {
+      return <DiscordBotsPage onSelectOrder={handleSelectOrder} />
+    }
+
+    if (pathname === "/games") {
+      return <GamesDirectoryPage />
+    }
+
+    if (pathname.startsWith("/games/")) {
+      const slug = pathname.slice("/games/".length).split("/")[0]
+      return <GameDetailPage slug={slug} onSelectOrder={handleSelectOrder} />
+    }
+
+    if (pathname === "/vps") {
+      const categoryParam = searchParams.get("category")
+      return (
+        <VpsPage
+          categoryParam={categoryParam}
+          onCategoryChange={(cat: "all" | VpsCategoryId) =>
+            navigate(cat === "all" ? "/vps" : `/vps?category=${cat}`)
+          }
+        />
+      )
+    }
+
+    if (pathname === "/auth" || pathname === "/login" || pathname === "/signup") {
+      return (
+        <AuthPage
+          user={user}
+          pendingOrder={pendingOrder}
+          returnTo={searchParams.get("returnTo") ?? searchParams.get("next")}
+          onAuthComplete={(nextUser, dest) => void handleAuthComplete(nextUser, dest)}
+          onUserUpdated={setUser}
+        />
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/forgot-password") {
+      return (
+        <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4 py-12">
+          <ForgotPasswordCard onNavigate={(to) => navigate(to)} />
+        </div>
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/reset-password") {
+      return (
+        <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4 py-12">
+          <ResetPasswordCard token={searchParams.get("token")} onNavigate={(to) => navigate(to)} />
+        </div>
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/verify-email") {
+      return (
+        <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4 py-12">
+          <VerifyEmailCard
+            token={searchParams.get("token")}
+            nextPath={sanitizeNextPath(searchParams.get("next") ?? searchParams.get("returnTo"), pendingOrder ? "/checkout" : "/dashboard")}
+            onVerified={refreshAuthState}
+            onNavigate={(to) => navigate(to)}
+          />
+        </div>
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/onboarding/discord-email" && pendingDiscord?.kind === "needs_email") {
+      return (
+        <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4 py-12">
+          <DiscordPendingEmailCard
+            pending={pendingDiscord}
+            onNavigate={(to) => navigate(to)}
+            onRefresh={refreshAuthState}
+          />
+        </div>
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/onboarding" && meResponse?.authenticated) {
+      return (
+        <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4 py-12">
+          <OnboardingCard
+            me={meResponse}
+            nextPath={sanitizeNextPath(searchParams.get("next") ?? searchParams.get("returnTo"), pendingOrder ? "/checkout" : "/dashboard")}
+            errorCode={searchParams.get("error")}
+            onRefresh={refreshAuthState}
+            onNavigate={(to) => navigate(to)}
+            onSignOut={handleSignOut}
+          />
+        </div>
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/account/security") {
+      return (
         <AccountSecurityView
-          queryParams={query}
-          onNavigate={navigate}
-          onRefreshMe={refreshMe}
+          queryParams={searchParams}
+          onNavigate={(to) => navigate(to)}
+          onRefreshMe={refreshAuthState}
           onSignOut={handleSignOut}
         />
-      </MotionConfig>
-    )
-  }
+      )
+    }
 
-  if (!MOCK_AUTH_ENABLED && signedIn && (pathname === "/checkout" || pathname === "/staff" || pathname === "/admin")) {
-    const endpoint =
-      pathname === "/checkout"
-        ? "/api/billing/checkout-preview"
-        : pathname === "/staff"
-          ? "/api/staff/overview"
-          : "/api/admin/audit-logs"
-    const title = pathname === "/checkout" ? "Checkout preview" : pathname === "/staff" ? "Staff overview" : "Admin audit logs"
-    return (
-      <MotionConfig reducedMotion="user">
-        <ProtectedSubView title={title} endpoint={endpoint} onNavigate={navigate} />
-      </MotionConfig>
-    )
-  }
+    if (!storefrontApi.isPreviewMode && (pathname === "/staff" || pathname === "/admin")) {
+      return (
+        <ProtectedSubView
+          title={pathname === "/staff" ? "Staff overview" : "Admin audit logs"}
+          endpoint={pathname === "/staff" ? "/api/staff/overview" : "/api/admin/audit-logs"}
+          onNavigate={(to) => navigate(to)}
+        />
+      )
+    }
 
-  const isDiscordMfaRedirect = query.get("mfa") === "1" && Boolean(query.get("email"))
-  const isDiscordLinkMatch = query.get("link_discord") === "1" || pendingDiscord?.kind === "match_existing"
-  const loginErrorParam = query.get("error")
-  const loginBannerText = loginErrorParam ? DISCORD_ERRORS[loginErrorParam] : undefined
-  const discordConfigured = MOCK_AUTH_ENABLED ? true : Boolean(me?.providers?.discordOAuthConfigured)
+    if (pathname === "/checkout") {
+      return (
+        <CheckoutPage
+          order={pendingOrder}
+          user={user}
+          onRequireAuth={() => navigate("/auth?returnTo=/checkout")}
+          onInvoiceCreated={handleInvoiceCreated}
+          onClearOrder={() => {
+            setPendingOrder(null)
+            savePendingOrder(null)
+          }}
+        />
+      )
+    }
 
-  // Decide which frosted-glass card sits centered over the blurred HypeBite backdrop
-  let overlayContent: React.ReactNode = null
+    if (pathname === "/dashboard" || pathname === "/invoices") {
+      return (
+        <InvoicesPage
+          user={user}
+          invoices={invoices}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
 
-  if (!MOCK_AUTH_ENABLED && pathname === "/signup") {
-    overlayContent = (
-      <SignupCard
-        nextPath={nextPath}
-        discordConfigured={discordConfigured}
-        onNavigate={navigate}
-        onComplete={refreshMe}
-      />
-    )
-  } else if (!MOCK_AUTH_ENABLED && pathname === "/forgot-password") {
-    overlayContent = <ForgotPasswordCard onNavigate={navigate} />
-  } else if (!MOCK_AUTH_ENABLED && pathname === "/reset-password") {
-    overlayContent = <ResetPasswordCard token={query.get("token")} onNavigate={navigate} />
-  } else if (!MOCK_AUTH_ENABLED && pathname === "/verify-email") {
-    overlayContent = (
-      <VerifyEmailCard token={query.get("token")} nextPath={nextPath} onVerified={refreshMe} onNavigate={navigate} />
-    )
-  } else if (!MOCK_AUTH_ENABLED && pathname === "/onboarding/discord-email" && pendingDiscord?.kind === "needs_email") {
-    overlayContent = (
-      <DiscordPendingEmailCard
-        pending={pendingDiscord}
-        onNavigate={navigate}
-        onRefresh={async () => {
-          await refreshPendingDiscord()
-          await refreshMe()
-        }}
-      />
-    )
-  } else if (!MOCK_AUTH_ENABLED && pathname === "/onboarding" && me?.authenticated) {
-    overlayContent = (
-      <OnboardingCard
-        me={me}
-        nextPath={nextPath}
-        errorCode={query.get("error")}
-        onRefresh={refreshMe}
-        onNavigate={navigate}
-        onSignOut={handleSignOut}
-      />
-    )
-  } else {
-    overlayContent = (
-      <SplitField
-        key={`${round}-${isDiscordMfaRedirect ? "mfa" : "login"}`}
-        glass
-        length={6}
-        defaultEmail={query.get("email") ?? ""}
-        emailReadOnly={isDiscordLinkMatch && Boolean(query.get("email"))}
-        startAtCode={
-          isDiscordMfaRedirect
-            ? {
-                email: query.get("email") ?? "",
-                codeDescription: "Enter the 6-digit code from your authenticator app to complete Discord sign-in.",
-              }
-            : null
-        }
-        className={signedIn || !shown ? "scale-[0.98] opacity-0 blur-[6px]" : ""}
-        logo={<HypeBiteWordmark />}
-        banner={
-          isDiscordLinkMatch ? (
-            <StatusBanner tone="info">
-              We found an existing HypeBite account for this email. Sign in below to explicitly link{" "}
-              <strong>{pendingDiscord?.discordUsername ?? "your Discord account"}</strong>.
-            </StatusBanner>
-          ) : loginBannerText ? (
-            <StatusBanner tone="error">{loginBannerText}</StatusBanner>
-          ) : undefined
-        }
-        copy={{
-          title: isDiscordLinkMatch ? "Confirm your account" : "Sign in to HypeBite",
-          description: isDiscordLinkMatch
-            ? "Authenticate to link your Discord profile."
-            : "All your servers in one console.",
-          codeDescription: "Enter the 6-digit code from your authenticator app.",
-          wrongPassword: "Invalid email or password. Try again.",
-        }}
-        onPassword={async ({ email, password }) => {
-          if (MOCK_AUTH_ENABLED) {
-            await wait(160)
-            return password === "wrong"
-              ? { status: "denied", message: "Invalid email or password. Try again." }
-              : { status: "mfa" }
-          }
+    if (pathname.startsWith("/invoices/")) {
+      const id = decodeURIComponent(pathname.slice("/invoices/".length))
+      return (
+        <InvoicesPage
+          user={user}
+          invoices={invoices}
+          selectedInvoiceId={id}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
 
-          try {
-            const res = await authClient.signIn.email({ email, password })
-            if (res.error) {
-              return {
-                status: "denied",
-                message:
-                  res.error.status === 429
-                    ? "Too many sign-in attempts. Please wait a minute and try again."
-                    : "Invalid email or password. Try again.",
-              }
-            }
-            const data = res.data as { twoFactorRedirect?: boolean } | null
-            if (data?.twoFactorRedirect) {
-              return {
-                status: "mfa",
-                codeDescription: "Enter the 6-digit code from your authenticator app.",
-              }
-            }
-            return { status: "complete" }
-          } catch {
-            return { status: "denied", message: "Unable to reach the authentication server." }
-          }
-        }}
-        onCode={async (code) => {
-          if (MOCK_AUTH_ENABLED) {
-            await wait(260)
-            return !/^0+$/.test(code)
-          }
-
-          if (isDiscordMfaRedirect) {
-            const res = await apiJson<{ ok?: boolean; error?: string }>("/api/account/mfa/verify-pending", {
-              method: "POST",
-              body: JSON.stringify({ code }),
-            })
-            return res.ok ? true : { ok: false, message: res.data.error || "That code did not match. Try again." }
-          }
-
-          const res = await authClient.twoFactor.verifyTotp({ code })
-          if (res.error) {
-            return { ok: false, message: res.error.message || "That code did not match. Try again." }
-          }
-          return true
-        }}
-        onForgot={() => {
-          if (MOCK_AUTH_ENABLED) say("Reset link sent. Check your email.")
-          else navigate("/forgot-password")
-        }}
-        onDone={() => {
-          void finishAuthNavigation()
-        }}
-        secondaryAction={
-          !isDiscordLinkMatch ? (
-            <button
-              type="button"
-              disabled={!MOCK_AUTH_ENABLED && !discordConfigured}
-              onClick={() => {
-                if (MOCK_AUTH_ENABLED) say("Mock mode: Discord sign-in connects in real mode.")
-                else window.location.href = `/api/auth/discord/start?mode=login&next=${encodeURIComponent(nextPath)}`
-              }}
-              className={discordButton}
-            >
-              <DiscordIcon />
-              Continue with Discord
-            </button>
-          ) : undefined
-        }
-        footer={
-          <span>
-            New here?{" "}
-            <button
-              type="button"
-              onClick={() => {
-                if (MOCK_AUTH_ENABLED) say("Mock mode: Create account connects in real mode.")
-                else navigate(`/signup?next=${encodeURIComponent(nextPath)}`)
-              }}
-              className={`relative rounded-sm font-medium text-foreground underline-offset-4 before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-[''] hover:underline ${focusRing}`}
-            >
-              Create an account
-            </button>
-          </span>
-        }
-      />
-    )
+    // Fallback: route smoothly to landing page
+    return <LandingPage isSignedIn={Boolean(user)} />
   }
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="relative h-dvh min-h-[680px] w-full overflow-hidden bg-background">
-        {/* Clean ambient gradient backdrop behind frosted-glass auth cards (no fake dashboard data) */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 overflow-hidden"
-        >
-          <div className="absolute -top-32 -left-24 size-[34rem] rounded-full bg-[oklch(0.45_0.19_260/0.22)] blur-[110px]" />
-          <div className="absolute top-1/3 left-1/2 size-[30rem] -translate-x-1/2 rounded-full bg-[oklch(0.75_0.16_72/0.16)] blur-[120px]" />
-          <div className="absolute -right-24 -bottom-28 size-[34rem] rounded-full bg-[oklch(0.48_0.18_355/0.18)] blur-[115px]" />
-        </div>
+    <ThemeProvider>
+      <MotionConfig reducedMotion="user">
+        <div className="relative flex min-h-screen flex-col text-foreground">
+          <AppBackground />
 
-        {/* Subtle top toast */}
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed inset-x-0 top-4 z-30 flex justify-center px-4"
-        >
-          <AnimatePresence>
-            {notice && (
-              <motion.p
-                key={notice}
-                className="rounded-full border border-border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-[0_12px_32px_-12px_rgb(0_0_0/0.6)]"
-                initial={{ opacity: 0, y: reduced ? 0 : -8 }}
+          <Navbar pathname={pathname} user={user} invoiceCount={invoices.length} />
+
+          <main className="relative z-10 flex-1">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={pathname}
+                initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: reduced ? 0 : -6 }}
-                transition={{ duration: reduced ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               >
-                {notice}
-              </motion.p>
-            )}
-          </AnimatePresence>
-        </div>
+                {renderRoute()}
+              </motion.div>
+            </AnimatePresence>
+          </main>
 
-        {/* Centered Frosted-Glass Card (no opacity on parent so backdrop-filter works cleanly) */}
-        <div
-          inert={signedIn}
-          className={`fixed inset-0 z-20 flex items-center justify-center overflow-y-auto px-4 py-8 ${
-            signedIn ? "pointer-events-none" : ""
-          }`}
-        >
-          {overlayContent}
+          <div className="relative z-10">
+            <Footer />
+          </div>
         </div>
-      </div>
-    </MotionConfig>
+      </MotionConfig>
+    </ThemeProvider>
   )
 }

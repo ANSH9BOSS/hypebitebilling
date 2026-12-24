@@ -30,37 +30,71 @@
   --color-warning: var(--warning);
   --color-discord: var(--discord);
   --color-discord-foreground: var(--discord-foreground);
+  --color-silver: var(--silver);
   --color-surface-subtle: var(--surface-subtle);
+  --color-steel: var(--steel);
 }
 
+/* Porcelain — Warm white, light stone surfaces, graphite text, brushed-steel accents */
 :root {
-  color-scheme: dark;
-  /* Warm charcoal neutrals (<5% saturation) */
-  --background: #121210;
-  --foreground: #f4f2ed;
-  --card: #191816;
-  --card-foreground: #f4f2ed;
-  --popover: #201e1b;
-  --popover-foreground: #f4f2ed;
-  /* Warm amber accent (10% budget) */
-  --primary: #f59e0b;
-  --primary-foreground: #14110b;
-  --secondary: #262420;
-  --secondary-foreground: #ebe8e1;
-  --muted: #211f1c;
-  --muted-foreground: #a49f95;
-  --accent: #2c2924;
-  --accent-foreground: #f4f2ed;
-  --destructive: #ef6a5e;
-  --destructive-foreground: #1a0b09;
-  --border: #2e2b26;
-  --input: #34302a;
-  --ring: #f59e0b;
-  --success: #4ade80;
-  --warning: #fbbf24;
+  color-scheme: light;
+  --background: #faf9f6;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #18181b;
+  --primary-foreground: #faf9f6;
+  --secondary: #efede7;
+  --secondary-foreground: #27272a;
+  --muted: #f2f0ea;
+  --muted-foreground: #5c5e66;
+  --accent: #e9e6de;
+  --accent-foreground: #18181b;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  --border: #dcd8cf;
+  --input: #cbc6bb;
+  --ring: #3f3f46;
+  --silver: #4a4c54;
+  --steel: #686b75;
+  --success: #15803d;
+  --warning: #a16207;
   --discord: #5865f2;
   --discord-foreground: #ffffff;
-  --surface-subtle: #161513;
+  --surface-subtle: #f3f1ec;
+}
+
+/* Obsidian — Near-black backgrounds, graphite surfaces, silver structure, matte white text */
+.dark {
+  color-scheme: dark;
+  --background: #08080a;
+  --foreground: #f4f4f6;
+  --card: #111114;
+  --card-foreground: #f4f4f6;
+  --popover: #17171b;
+  --popover-foreground: #f4f4f6;
+  --primary: #f4f4f6;
+  --primary-foreground: #09090b;
+  --secondary: #1b1b20;
+  --secondary-foreground: #e6e6ea;
+  --muted: #151519;
+  --muted-foreground: #9ea0a9;
+  --accent: #222228;
+  --accent-foreground: #f4f4f6;
+  --destructive: #f87171;
+  --destructive-foreground: #1a0909;
+  --border: #26262d;
+  --input: #2e2e36;
+  --ring: #d4d4dc;
+  --silver: #d4d6de;
+  --steel: #9296a3;
+  --success: #4ade80;
+  --warning: #f59e0b;
+  --discord: #5865f2;
+  --discord-foreground: #ffffff;
+  --surface-subtle: #0d0d10;
 }
 
 @layer base {
@@ -71,7 +105,18 @@
     background-color: var(--background);
     color: var(--foreground);
     font-family: var(--font-sans);
-    overflow-x: hidden;
+    overflow-x: clip;
+  }
+
+  /* Short calm theme transition on core surfaces */
+  body,
+  header,
+  footer,
+  main,
+  section,
+  article,
+  aside {
+    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
   }
 
   h1,
@@ -89,14 +134,28 @@
   textarea {
     font-family: inherit;
   }
+}
 
-  /* Optical compensation for light text on dark charcoal surfaces */
-  .dark body {
-    letter-spacing: 0.005em;
+/* One-shot subtle reflection across the HypeBite orbital logo */
+@keyframes hb-logo-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
   }
 }
 
-/* Custom thin scrollbars matching charcoal surface */
+.hb-logo-sheen {
+  animation: hb-logo-sheen 2.1s cubic-bezier(0.22, 1, 0.36, 1) 0.25s 1 both;
+}
+
+/* Minimal scrollbar adapting cleanly to both themes */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -105,14 +164,47 @@
   background: var(--background);
 }
 ::-webkit-scrollbar-thumb {
-  background: #33302a;
+  background: var(--input);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #444038;
+  background: var(--steel);
+}
+
+/* Range slider adapting cleanly to Obsidian and Porcelain */
+input[type="range"].hb-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border);
+  outline: none;
+}
+input[type="range"].hb-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--foreground);
+  border: 2px solid var(--background);
+  box-shadow: 0 0 0 1px var(--steel);
+  cursor: pointer;
+}
+input[type="range"].hb-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--foreground);
+  border: 2px solid var(--background);
+  box-shadow: 0 0 0 1px var(--steel);
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hb-logo-sheen {
+    animation: none !important;
+  }
   *,
   *::before,
   *::after {

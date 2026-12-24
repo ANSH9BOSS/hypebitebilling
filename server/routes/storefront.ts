@@ -1,0 +1,411 @@
+import { Router } from "express"
+import { rateLimit } from "express-rate-limit"
+import { z } from "zod"
+import {
+  computeAuthoritativeQuote,
+  getOfficialCatalogBundle,
+  QuoteValidationError,
+} from "../catalog/authoritative.ts"
+import { config } from "../config.ts"
+import { getPool, withTransaction } from "../db/pool.ts"
+import { isStaffRole } from "../lib/roles.ts"
+import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
+import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
+import { enqueueNotification } from "../notifications/outbox.ts"
+import type {
+  HostingLocation,
+  InvoiceLineItem,
+  InvoiceRecord,
+  NotificationDelivery,
+  OrderSelection,
+} from "../../src/api/types.ts"
+
+export const storefrontRouter = Router()
+
+const quoteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many quote requests. Please wait a moment.", code: "RATE_LIMITED" },
+})
+
+const invoiceCreateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many invoice requests. Please wait a moment.", code: "RATE_LIMITED" },
+})
+
+interface InvoiceRow {
+  id: string
+  invoice_number: string
+  user_id: string
+  idempotency_key: string
+  status: InvoiceRecord["status"]
+  status_label: string
+  currency: "INR"
+  location: HostingLocation
+  product_kind: string
+  plan_id: string
+  plan_name: string
+  selection_json: OrderSelection
+  line_items_json: InvoiceLineItem[]
+  subtotal_paise: number
+  taxes_paise: number
+  fees_paise: number
+  discount_paise: number
+  amount_due_paise: number
+  customer_email: string
+  customer_name: string
+  due_at: Date
+  created_at: Date
+}
+
+function mapInvoiceRow(row: InvoiceRow, notifications: NotificationDelivery[]): InvoiceRecord {
+  return {
+    id: row.id,
+    invoiceNumber: row.invoice_number,
+    idempotencyKey: row.idempotency_key,
+    status: row.status,
+    statusLabel: row.status_label,
+    currency: row.currency,
+    location: row.location,
+    lineItems: row.line_items_json,
+    subtotalPaise: row.subtotal_paise,
+    taxesPaise: row.taxes_paise,
+    feesPaise: row.fees_paise,
+    discountPaise: row.discount_paise,
+    amountDuePaise: row.amount_due_paise,
+    selection: row.selection_json,
+    customerEmail: row.customer_email,
+    customerName: row.customer_name,
+    createdAt: new Date(row.created_at).toISOString(),
+    notifications,
+  }
+}
+
+async function fetchInvoiceNotifications(invoiceId: string, customerEmail: string): Promise<NotificationDelivery[]> {
+  const { rows } = await getPool().query<{
+    channel: "email" | "discord_dm"
+    status: string
+    recipient_address: string
+    last_error: string | null
+  }>(
+    `SELECT "channel", "status", "recipient_address", "last_error"
+     FROM "notification_jobs"
+     WHERE "domain" = 'billing'
+       AND "event_type" = 'billing.invoice_created'
+       AND ("idempotency_key" LIKE $1 OR "payload"->>'invoiceId' = $2)
+     ORDER BY "created_at" ASC`,
+    [`billing:invoice_created:%:${invoiceId}`, invoiceId]
+  )
+
+  return rows.map((r) => ({
+    channel: r.channel,
+    status: "queued",
+    target: r.channel === "email" ? customerEmail : `Discord ID ${r.recipient_address}`,
+    note:
+      r.status === "sent"
+        ? "Delivered."
+        : r.status === "dead_letter"
+          ? r.last_error || "Delivery unavailable; check Account Security."
+          : r.status === "failed"
+            ? "Retrying delivery automatically."
+            : "Queued for delivery.",
+  }))
+}
+
+// GET /api/storefront/catalog — Public authoritative catalog
+storefrontRouter.get("/catalog", (_req, res) => {
+  res.json(getOfficialCatalogBundle())
+})
+
+// POST /api/storefront/quotes — Server-authoritative integer-paise quote
+storefrontRouter.post("/quotes", quoteLimiter, (req, res) => {
+  const schema = z.object({
+    selection: z.unknown(),
+    location: z.string(),
+    expectedTotalPaise: z.number().finite().optional(),
+  })
+  const parsed = schema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid quote request.", code: "INVALID_REQUEST" })
+    return
+  }
+
+  try {
+    const computed = computeAuthoritativeQuote(
+      parsed.data.selection,
+      parsed.data.location,
+      parsed.data.expectedTotalPaise
+    )
+    res.json(computed.quote)
+  } catch (err) {
+    if (err instanceof QuoteValidationError) {
+      res.status(err.status).json({ error: err.message, code: err.code })
+      return
+    }
+    throw err
+  }
+})
+
+// POST /api/storefront/invoices — Onboarding-gated, idempotent invoice creation + notification outbox enqueue
+storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComplete, async (req, res) => {
+  const ctx = req.authCtx!
+  const headerKey = typeof req.headers["idempotency-key"] === "string" ? req.headers["idempotency-key"].trim() : ""
+
+  const schema = z.object({
+    quoteId: z.string().min(1).max(100).optional(),
+    quoteVersion: z.string().min(1).max(100).optional(),
+    idempotencyKey: z.string().min(8).max(128).optional(),
+    selection: z.unknown(),
+    location: z.string(),
+    confirmedTotalPaise: z.number().int().nonnegative(),
+  })
+  const parsed = schema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid invoice request.", code: "INVALID_REQUEST" })
+    return
+  }
+
+  const idempotencyKey = (headerKey || parsed.data.idempotencyKey || "").trim()
+  if (idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+    res.status(400).json({
+      error: "A valid Idempotency-Key (8-128 chars) is required.",
+      code: "IDEMPOTENCY_KEY_REQUIRED",
+    })
+    return
+  }
+
+  // Fast path: return existing invoice if this idempotency key was already submitted by this user
+  const { rows: existingRows } = await getPool().query<InvoiceRow>(
+    `SELECT * FROM "invoices" WHERE "user_id" = $1 AND "idempotency_key" = $2 LIMIT 1`,
+    [ctx.user.id, idempotencyKey]
+  )
+  if (existingRows[0]) {
+    const notifications = await fetchInvoiceNotifications(existingRows[0].id, existingRows[0].customer_email)
+    res.status(200).json({
+      invoice: mapInvoiceRow(existingRows[0], notifications),
+      reusedFromIdempotency: true,
+    })
+    return
+  }
+
+  let computed
+  try {
+    computed = computeAuthoritativeQuote(
+      parsed.data.selection,
+      parsed.data.location,
+      parsed.data.confirmedTotalPaise
+    )
+  } catch (err) {
+    if (err instanceof QuoteValidationError) {
+      res.status(err.status).json({ error: err.message, code: err.code })
+      return
+    }
+    throw err
+  }
+
+  if (computed.quote.priceChanged) {
+    res.status(409).json({
+      error: "The plan price has changed since your quote loaded. Review the updated total before continuing.",
+      code: "PRICE_CHANGED",
+      quote: computed.quote,
+    })
+    return
+  }
+
+  const invoiceId = generateId()
+  const dueAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+  const ipAddress = getClientIp(req)
+  const userAgent = getUserAgent(req)
+
+  let createdRow: InvoiceRow | null = null
+  let reused = false
+
+  try {
+    await withTransaction(async (client) => {
+      // Double-check inside transaction in case of concurrent retries
+      const dupCheck = await client.query<InvoiceRow>(
+        `SELECT * FROM "invoices" WHERE "user_id" = $1 AND "idempotency_key" = $2 LIMIT 1`,
+        [ctx.user.id, idempotencyKey]
+      )
+      if (dupCheck.rows[0]) {
+        createdRow = dupCheck.rows[0]
+        reused = true
+        return
+      }
+
+      const seqRes = await client.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
+      const invoiceNumber = `HB-${seqRes.rows[0].num}`
+
+      const insertRes = await client.query<InvoiceRow>(
+        `INSERT INTO "invoices" (
+           "id", "invoice_number", "user_id", "idempotency_key",
+           "status", "status_label", "currency", "location",
+           "product_kind", "plan_id", "plan_name",
+           "selection_json", "line_items_json",
+           "subtotal_paise", "taxes_paise", "fees_paise", "discount_paise", "amount_due_paise",
+           "customer_email", "customer_name", "due_at"
+         ) VALUES (
+           $1,$2,$3,$4,
+           'awaiting_payment','Awaiting payment','INR',$5,
+           $6,$7,$8,
+           $9::jsonb,$10::jsonb,
+           $11,0,0,0,$12,
+           $13,$14,$15
+         ) RETURNING *`,
+        [
+          invoiceId,
+          invoiceNumber,
+          ctx.user.id,
+          idempotencyKey,
+          computed.quote.location,
+          computed.productKind,
+          computed.planId,
+          computed.planName,
+          JSON.stringify(computed.canonicalSelection),
+          JSON.stringify(computed.lineItems),
+          computed.quote.subtotalPaise,
+          computed.quote.totalPaise,
+          ctx.user.email,
+          ctx.user.name,
+          dueAt,
+        ]
+      )
+      createdRow = insertRes.rows[0]
+
+      const notificationPayload = {
+        invoiceId: createdRow.id,
+        invoiceNumber: createdRow.invoice_number,
+        amountPaise: createdRow.amount_due_paise,
+        amountInr: createdRow.amount_due_paise / 100,
+        serviceName: computed.serviceSummary,
+        planName: computed.planName,
+        location: createdRow.location,
+        dueDate: dueAt.toISOString(),
+        invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(createdRow.id)}`,
+        customerName: ctx.user.name,
+      }
+
+      // Queue ONE Invoice Issued email + ONE Discord DM (with blocked-DM email fallback)
+      await enqueueNotification(
+        {
+          idempotencyKey: `billing:invoice_created:email:${createdRow.id}`,
+          domain: "billing",
+          eventType: "billing.invoice_created",
+          channel: "email",
+          recipientUserId: ctx.user.id,
+          recipientAddress: ctx.user.email,
+          payload: notificationPayload,
+        },
+        client
+      )
+
+      if (ctx.discord) {
+        await enqueueNotification(
+          {
+            idempotencyKey: `billing:invoice_created:discord:${createdRow.id}`,
+            domain: "billing",
+            eventType: "billing.invoice_created",
+            channel: "discord_dm",
+            recipientUserId: ctx.user.id,
+            recipientAddress: ctx.discord.discordUserId,
+            fallbackEmail: ctx.user.emailVerified ? ctx.user.email : null,
+            payload: notificationPayload,
+          },
+          client
+        )
+      }
+    })
+  } catch (err) {
+    const pgErr = err as { code?: string }
+    if (pgErr?.code === "23505") {
+      const retry = await getPool().query<InvoiceRow>(
+        `SELECT * FROM "invoices" WHERE "user_id" = $1 AND "idempotency_key" = $2 LIMIT 1`,
+        [ctx.user.id, idempotencyKey]
+      )
+      if (retry.rows[0]) {
+        const notifications = await fetchInvoiceNotifications(retry.rows[0].id, retry.rows[0].customer_email)
+        res.status(200).json({
+          invoice: mapInvoiceRow(retry.rows[0], notifications),
+          reusedFromIdempotency: true,
+        })
+        return
+      }
+    }
+    throw err
+  }
+
+  const finalRow = createdRow!
+  if (!reused) {
+    await recordAuditLog({
+      userId: ctx.user.id,
+      eventType: "billing.invoice_created",
+      ipAddress,
+      userAgent,
+      metadata: {
+        invoiceId: finalRow.id,
+        invoiceNumber: finalRow.invoice_number,
+        amountDuePaise: finalRow.amount_due_paise,
+        planId: finalRow.plan_id,
+      },
+    })
+  }
+
+  const notifications = await fetchInvoiceNotifications(finalRow.id, finalRow.customer_email)
+  res.status(reused ? 200 : 201).json({
+    invoice: mapInvoiceRow(finalRow, notifications),
+    ...(reused ? { reusedFromIdempotency: true } : {}),
+  })
+})
+
+// GET /api/storefront/invoices — Owning customer's invoices (or all for staff with ?scope=all)
+storefrontRouter.get("/invoices", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const allowAll = req.query.scope === "all" && isStaffRole(ctx.user.role)
+
+  const { rows } = allowAll
+    ? await getPool().query<InvoiceRow>(`SELECT * FROM "invoices" ORDER BY "created_at" DESC LIMIT 100`)
+    : await getPool().query<InvoiceRow>(
+        `SELECT * FROM "invoices" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT 100`,
+        [ctx.user.id]
+      )
+
+  const results: InvoiceRecord[] = []
+  for (const row of rows) {
+    const notifications = await fetchInvoiceNotifications(row.id, row.customer_email)
+    results.push(mapInvoiceRow(row, notifications))
+  }
+  res.json(results)
+})
+
+// GET /api/storefront/invoices/:id — Strict ownership (or staff) check; supports UUID id or HB-XXXX invoiceNumber
+storefrontRouter.get("/invoices/:id", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const lookup = String(req.params.id ?? "").trim()
+  if (!lookup) {
+    res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+    return
+  }
+
+  const { rows } = await getPool().query<InvoiceRow>(
+    `SELECT * FROM "invoices" WHERE "id" = $1 OR upper("invoice_number") = upper($1) LIMIT 1`,
+    [lookup]
+  )
+  const row = rows[0]
+  if (!row) {
+    res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+    return
+  }
+
+  if (row.user_id !== ctx.user.id && !isStaffRole(ctx.user.role)) {
+    res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+    return
+  }
+
+  const notifications = await fetchInvoiceNotifications(row.id, row.customer_email)
+  res.json(mapInvoiceRow(row, notifications))
+})

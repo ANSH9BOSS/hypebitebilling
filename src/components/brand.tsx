@@ -1,35 +1,64 @@
-export function HypeBiteMark({ className = "size-8" }: { className?: string }) {
+/**
+ * HypeBite Hosting — Official Brand Marks
+ * Uses the supplied monochrome brushed-silver HypeBite orbital-ring logo asset.
+ * Always keeps a dark graphite backing tile so the silver emblem maintains crisp
+ * contrast in both Obsidian and Porcelain themes.
+ */
+import * as React from "react"
+
+export const HYPEBITE_LOGO_SRC =
+  "/assets/aistudio/2907fb5a72750e5cf7efd5b98ce756ca_c28c8e64.webp"
+
+export function HypeBiteMark({
+  className = "size-8",
+  sheen = false,
+}: {
+  className?: string
+  sheen?: boolean
+}) {
   return (
-    <img
-      src="/hypebite-logo.png"
-      alt="HypeBite Hosting logo"
-      width={32}
-      height={32}
-      className={`${className} shrink-0 select-none object-contain drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]`}
-      draggable={false}
-    />
+    <span
+      className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[9px] border border-white/15 bg-[#09090b] p-0.5 shadow-sm ${className}`}
+    >
+      <img
+        src={HYPEBITE_LOGO_SRC}
+        alt="HypeBite Hosting logo"
+        width={64}
+        height={64}
+        referrerPolicy="no-referrer"
+        className="h-full w-full object-contain"
+      />
+      {sheen && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 -left-6 w-5 bg-white/30 blur-[2px] hb-logo-sheen"
+        />
+      )}
+    </span>
   )
 }
 
 export function HypeBiteWordmark({
   compact = false,
+  sheen = false,
   className = "",
 }: {
   compact?: boolean
+  sheen?: boolean
   className?: string
 }) {
   return (
     <span className={`inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 ${className}`}>
-      <HypeBiteMark className={compact ? "size-7" : "size-9"} />
+      <HypeBiteMark className={compact ? "size-7" : "size-8"} sheen={sheen} />
       <span className="font-[family-name:var(--font-display)] text-[17px] font-semibold tracking-[-0.02em] text-foreground">
         HypeBite
-        {!compact && <span className="ml-1 font-medium text-muted-foreground">Hosting</span>}
+        {!compact && <span className="ml-1.5 font-normal text-muted-foreground">Hosting</span>}
       </span>
     </span>
   )
 }
 
-/** Official Discord glyph mark (single-path, accessible decorative icon). */
+/** Official Discord glyph mark. */
 export function DiscordIcon({ className = "size-[18px]" }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">

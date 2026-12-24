@@ -1,23 +1,36 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="obsidian">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HypeBite Hosting — Sign in</title>
+    <title>HypeBite Hosting — Minecraft, Game, Bot & VPS Hosting</title>
     <meta
       name="description"
-      content="Sign in to HypeBite Hosting with password, authenticator MFA, and Discord account linking."
+      content="Configure Minecraft servers, hourly testing labs, Discord bots, 15 game titles, VPS, and custom VDS hosting across Delhi, Mumbai, and Noida."
     />
-    <meta property="og:title" content="HypeBite Hosting — Sign in" />
+    <meta property="og:title" content="HypeBite Hosting — Minecraft, Game, Bot & VPS Hosting" />
     <meta
       property="og:description"
-      content="Sign in to HypeBite Hosting with password, authenticator MFA, and Discord account linking."
+      content="Configure Minecraft servers, hourly testing labs, Discord bots, 15 game titles, VPS, and custom VDS hosting across Delhi, Mumbai, and Noida."
     />
     <meta property="og:type" content="website" />
     <meta property="og:image" content="/hypebite-logo.png" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/favicon.png" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("hb_theme_v1") || "obsidian";
+          var isDark =
+            pref === "system"
+              ? window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+              : pref !== "porcelain";
+          document.documentElement.classList.toggle("dark", isDark);
+          document.documentElement.setAttribute("data-theme", isDark ? "obsidian" : "porcelain");
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

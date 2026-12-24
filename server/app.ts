@@ -12,6 +12,7 @@ import { getPool } from "./db/pool.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
 import { protectedRouter } from "./routes/protected.ts"
+import { storefrontRouter } from "./routes/storefront.ts"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -111,6 +112,7 @@ export function createApp() {
   app.use("/api", express.json({ limit: "64kb" }))
 
   app.use("/api/account", accountRouter)
+  app.use("/api/storefront", storefrontRouter)
   app.use("/api", protectedRouter)
 
   // Unknown API routes return JSON 404 (never fall through to SPA HTML)
