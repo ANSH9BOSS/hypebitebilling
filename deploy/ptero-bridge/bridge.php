@@ -422,19 +422,16 @@ while (true) {
     try {
         $line = fgets($conn, 65536);
         if ($line === false) {
-            fclose($conn);
             continue;
         }
         $req = json_decode($line, true);
         if (!is_array($req)) {
             fwrite($conn, json_encode(['ok' => false, 'error' => 'Invalid JSON request']) . "\n");
-            fclose($conn);
             continue;
         }
         $providedToken = (string) ($req['token'] ?? '');
         if (!hash_equals($expectedToken, $providedToken)) {
             fwrite($conn, json_encode(['ok' => false, 'error' => 'Unauthorized']) . "\n");
-            fclose($conn);
             continue;
         }
         $action = (string) ($req['action'] ?? '');
@@ -442,8 +439,12 @@ while (true) {
         $result = handleAction($action, $params, $app);
         fwrite($conn, json_encode(['ok' => true, 'data' => $result]) . "\n");
     } catch (Throwable $e) {
-        fwrite($conn, json_encode(['ok' => false, 'error' => substr($e->getMessage(), 0, 300)]) . "\n");
+        if (is_resource($conn)) {
+            @fwrite($conn, json_encode(['ok' => false, 'error' => substr($e->getMessage(), 0, 300)]) . "\n");
+        }
     } finally {
-        fclose($conn);
+        if (is_resource($conn)) {
+            @fclose($conn);
+        }
     }
 }
