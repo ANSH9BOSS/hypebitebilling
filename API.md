@@ -131,3 +131,33 @@ Application roles are strictly **`customer`** and **`owner`**. Legacy role strin
 - **Headers & Caching:** `X-Request-Id` on all responses; `Cache-Control: no-store, private` on auth/personalized API responses and `index.html`; HSTS, CSP (compatible with storefront + WebGL shaders + fonts), `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`.
 - **Static blocking:** Express & nginx block `.env`, `.git`, `server/`, `scripts/`, `dist-server/`, `node_modules/`, `backups/`, `Dockerfile`, `docker-compose.yml`.
 - **Audit logging & redaction:** `security_audit_logs` records `request_id`, `user_id`, `event_type`, `ip_address`, and redacted metadata. Log helper strips passwords, tokens, API keys, cookies, Authorization headers, and reset-link tokens.
+
+## Server Management & Lifecycle (`feat/server-management`)
+
+Migration: `server/db/migrations/008_server_management_lifecycle.sql` (separates `billing_status`, `provisioning_status`, `runtime_status`, and `suspension_reason_type`: `none | billing | hourly_expired | abuse | owner_restriction`; adds `service_plan_changes`, `service_migration_requests`, `service_reconciliation_issues`, `maintenance_windows`, `service_activity_logs`).
+
+### Customer Server Management Routes (scoped to session owner; `404` for cross-customer IDs)
+- `GET /api/services/:serviceId/overview` — separate status fields, specs, open invoices, live Pterodactyl metrics (gracefully returns `liveUnavailableReason` when unconfigured).
+- `POST /api/services/:serviceId/power` — `{ signal: "start" | "stop" | "restart" | "kill" }` (rate-limited; blocked while suspended).
+- `GET /api/services/:serviceId/console/ws` — issues short-lived scoped WebSocket ticket after ownership check.
+- `POST /api/services/:serviceId/console/command` — `{ command }` (rate-limited).
+- `GET /api/services/:serviceId/backups`, `POST /api/services/:serviceId/backups`, `POST /api/services/:serviceId/backups/:backupId/restore` (`requireRecentAuth` + `{ confirm: true }`), `GET /api/services/:serviceId/backups/:backupId/download`.
+- `GET /api/services/:serviceId/databases`, `POST /api/services/:serviceId/databases`, `DELETE /api/services/:serviceId/databases/:dbId` (`requireRecentAuth`).
+- `GET /api/services/:serviceId/network`, `POST /api/services/:serviceId/network`.
+- `GET /api/services/:serviceId/subusers`, `POST /api/services/:serviceId/subusers`, `DELETE /api/services/:serviceId/subusers/:subuserId`.
+- `PATCH /api/services/:serviceId/settings` (`{ name?, startupKey?, startupValue? }`), `POST /api/services/:serviceId/reinstall` (`requireRecentAuth` + `{ confirm: true }`).
+- `POST /api/services/:serviceId/plan-change` — server-authoritative integer-paise proration for upgrades (applied only after verified payment) and next-cycle scheduling for downgrades; idempotent via `idempotencyKey`.
+- `POST /api/services/:serviceId/cancel` (`requireRecentAuth`) — schedules end-of-term cancellation and disables auto-renew.
+- `POST /api/services/:serviceId/migrations` — submits location transfer request (`Delhi | Mumbai | Noida`).
+- `GET /api/services/:serviceId/billing`, `GET /api/services/:serviceId/activity` (paginated).
+
+### Owner Server Management Routes (`requireOnboardingComplete` + `requireOwner`)
+- `GET /api/owner/servers?q=` — search all services.
+- `POST /api/owner/servers/:id/suspend` (`requireRecentAuth`) — `{ reasonType: "billing" | "abuse" | "owner_restriction", reason }`. Payments never auto-reactivate `abuse` or `owner_restriction` suspensions.
+- `POST /api/owner/servers/:id/extend` — `{ days, reason }`.
+- `GET /api/owner/reconciliation` — non-destructive discrepancies detected by `server/jobs/server-sync-worker.ts`.
+- `GET /api/owner/migrations`, `POST /api/owner/migrations/:id/review` (`approved | completed | rejected`).
+- `GET /api/owner/maintenance`, `POST /api/owner/maintenance`.
+
+### Frontend Routes
+- `/dashboard/services`, `/dashboard/services/:id`, `/dashboard/services/:id/console`, `/dashboard/services/:id/backups`, `/dashboard/services/:id/databases`, `/dashboard/services/:id/network`, `/dashboard/services/:id/subusers`, `/dashboard/services/:id/settings`, `/dashboard/services/:id/billing`, `/dashboard/services/:id/activity`.

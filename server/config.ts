@@ -54,9 +54,10 @@ const envSchema = z.object({
   // Cashfree Subscriptions auto-debit safety latch (off until sandbox mandate tests + merchant approval)
   CASHFREE_AUTODEBIT_ENABLED: booleanEnv,
 
-  // Pterodactyl Application API (server-side only; never exposed to browser)
+  // Pterodactyl Application & Client APIs (server-side only; never exposed to browser)
   PTERODACTYL_PANEL_URL: z.string().optional(),
   PTERODACTYL_APP_KEY: z.string().optional(),
+  PTERODACTYL_CLIENT_KEY: z.string().optional(),
   PROVISIONING_ENABLED: booleanEnv,
 
   // Renewal scheduler tuning

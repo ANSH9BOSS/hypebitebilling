@@ -3,6 +3,7 @@ import { Router, type Request, type Response } from "express"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { addBillingCycle } from "../jobs/renewal-scheduler.ts"
+import { canAutoReactivateOnPayment } from "../lib/pterodactyl-client.ts"
 import {
   createCashfreeOrder,
   fetchCashfreeOrderPayments,
@@ -274,21 +275,30 @@ export async function applyVerifiedCashfreePayment(input: {
           billing_cycle: string | null
           renewal_at: Date | null
           status: string
+          suspension_reason_type: string | null
           pterodactyl_server_id: number | null
           plan_id: string
           location: string
-        }>(`SELECT "id","billing_cycle","renewal_at","status","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
+        }>(`SELECT "id","billing_cycle","renewal_at","status","suspension_reason_type","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
           invMeta[0].service_id,
         ])
         const svc = svcRows[0]
         if (svc) {
           const baseDate = svc.renewal_at && new Date(svc.renewal_at) > new Date() ? new Date(svc.renewal_at) : new Date()
           const nextRenewal = addBillingCycle(baseDate, svc.billing_cycle)
+          const allowReactivate = canAutoReactivateOnPayment(svc.suspension_reason_type)
           await client.query(
-            `UPDATE "services" SET "renewal_at" = $2, "grace_until" = NULL, "status" = 'active', "updated_at" = now() WHERE "id" = $1`,
-            [svc.id, nextRenewal]
+            `UPDATE "services"
+             SET "renewal_at" = $2,
+                 "grace_until" = NULL,
+                 "billing_status" = 'paid',
+                 "status" = CASE WHEN $3 THEN 'active' ELSE "status" END,
+                 "suspension_reason_type" = CASE WHEN $3 THEN 'none' ELSE "suspension_reason_type" END,
+                 "updated_at" = now()
+             WHERE "id" = $1`,
+            [svc.id, nextRenewal, allowReactivate]
           )
-          if (svc.status === "suspended" && svc.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
+          if (allowReactivate && svc.status === "suspended" && svc.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
             await client.query(
               `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
                VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')

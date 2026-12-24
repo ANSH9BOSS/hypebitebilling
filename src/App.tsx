@@ -18,6 +18,7 @@ import { ProtectedSubView } from "./components/auth/role-views"
 import { AnnouncementsView } from "./components/dashboard/announcements-view"
 import { DashboardOverview } from "./components/dashboard/dashboard-overview"
 import { QuotesView } from "./components/dashboard/quotes-view"
+import { ServerManagementView, type ServerMgmtTab } from "./components/dashboard/server-management"
 import { ServicesView } from "./components/dashboard/services-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
 import { TicketsView } from "./components/dashboard/tickets-view"
@@ -377,15 +378,38 @@ export default function App() {
       )
     }
 
-    if (pathname === "/dashboard/services" || pathname.startsWith("/dashboard/services/")) {
-      const id = pathname.startsWith("/dashboard/services/")
-        ? decodeURIComponent(pathname.slice("/dashboard/services/".length))
-        : null
+    if (pathname === "/dashboard/services") {
       return (
         <ServicesView
           pathname={pathname}
           user={user}
-          selectedServiceId={id}
+          selectedServiceId={null}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname.startsWith("/dashboard/services/")) {
+      const rest = pathname.slice("/dashboard/services/".length)
+      const [rawId, rawSub] = rest.split("/").filter(Boolean)
+      const serviceId = rawId ? decodeURIComponent(rawId) : ""
+      const validTabs: Record<string, ServerMgmtTab> = {
+        console: "console",
+        backups: "backups",
+        databases: "databases",
+        network: "network",
+        subusers: "subusers",
+        settings: "settings",
+        billing: "billing",
+        activity: "activity",
+      }
+      const activeTab: ServerMgmtTab = rawSub ? validTabs[rawSub] ?? "overview" : "overview"
+      return (
+        <ServerManagementView
+          pathname={pathname}
+          user={user}
+          serviceId={serviceId}
+          activeTab={activeTab}
           onSignOut={() => void handleSignOut()}
         />
       )

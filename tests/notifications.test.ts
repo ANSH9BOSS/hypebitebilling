@@ -49,6 +49,15 @@ describe("Discord embed templates", () => {
       "hosting.service_suspended": { serviceName: "Minecraft Budget — Earth", reason: "Unpaid invoice HB-1042", occurredAt: BASE_TIME },
       "hosting.service_renewed": { serviceName: "Discord Bot — Developer", nextDueDate: "2027-01-24", serviceId: "srv-456", occurredAt: BASE_TIME },
       "hosting.service_terminated": { serviceName: "Minecraft Budget — Pluto", reason: "Cancelled by customer", occurredAt: BASE_TIME },
+      "hosting.install_started": { serviceName: "Minecraft Budget — Pluto", nodeLocation: "Mumbai", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.server_ready": { serviceName: "Minecraft Budget — Pluto", connectionAddress: "in1.hypebite.host:25565", nodeLocation: "Mumbai", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.install_failed": { serviceName: "Minecraft Budget — Pluto", reason: "Node capacity full", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.upgrade_completed": { serviceName: "Minecraft Budget — Pluto", fromPlanName: "Pluto", toPlanName: "Earth", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.renewal_reminder": { serviceName: "Minecraft Budget — Pluto", amountInr: 70, dueDate: "2027-01-24", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.hourly_expired": { serviceName: "Hourly Lab — Testing", expiredAt: BASE_TIME, serviceId: "srv-lab", occurredAt: BASE_TIME },
+      "hosting.cancellation_scheduled": { serviceName: "Minecraft Budget — Pluto", cancelAt: "2027-01-24", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.migration_completed": { serviceName: "Minecraft Budget — Pluto", fromLocation: "Delhi", toLocation: "Mumbai", connectionAddress: "mum1.hypebite.host:25565", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.maintenance_announced": { title: "Scheduled Mumbai node update", location: "Mumbai", startsAt: BASE_TIME, endsAt: "2026-12-24T13:00:00.000Z", occurredAt: BASE_TIME },
     }
 
     for (const eventType of SUPPORTED_DISCORD_EVENTS) {

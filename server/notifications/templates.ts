@@ -407,8 +407,8 @@ function resolveInvoiceActionUrl(payload: Record<string, unknown>, invoiceNumber
 function resolveServiceActionUrl(payload: Record<string, unknown>): string {
   const serviceId = pickText(payload, ["serviceId", "id"])
   const fallback = serviceId
-    ? billingUrl(`/services/${encodeURIComponent(serviceId)}`)
-    : billingUrl("/dashboard")
+    ? billingUrl(`/dashboard/services/${encodeURIComponent(serviceId)}`)
+    : billingUrl("/dashboard/services")
   return sanitizeHttpUrl(payload.serviceUrl ?? payload.url, fallback)
 }
 
@@ -442,6 +442,15 @@ export const SUPPORTED_DISCORD_EVENTS = [
   "hosting.service_suspended",
   "hosting.service_renewed",
   "hosting.service_terminated",
+  "hosting.install_started",
+  "hosting.server_ready",
+  "hosting.install_failed",
+  "hosting.upgrade_completed",
+  "hosting.renewal_reminder",
+  "hosting.hourly_expired",
+  "hosting.cancellation_scheduled",
+  "hosting.migration_completed",
+  "hosting.maintenance_announced",
 ] as const
 
 export const SUPPORTED_EMAIL_EVENTS = [
@@ -461,6 +470,15 @@ export const SUPPORTED_EMAIL_EVENTS = [
   "hosting.service_suspended",
   "hosting.service_renewed",
   "hosting.service_terminated",
+  "hosting.install_started",
+  "hosting.server_ready",
+  "hosting.install_failed",
+  "hosting.upgrade_completed",
+  "hosting.renewal_reminder",
+  "hosting.hourly_expired",
+  "hosting.cancellation_scheduled",
+  "hosting.migration_completed",
+  "hosting.maintenance_announced",
 ] as const
 
 export function renderDiscordDm(eventType: string, payload: Record<string, unknown>): DiscordEmbedPayload {
@@ -736,6 +754,197 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
         ],
         action: { label: "Open dashboard", url: dashboardUrl },
         footerText: "HypeBite",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.install_started": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "info",
+        title: "Server installation started",
+        description: `We started installing ${service}. You will receive another update as soon as it is ready.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: "Installing", inline: true },
+          ...(nodeLocation ? [{ name: "Location", value: nodeLocation, inline: true }] : []),
+        ],
+        action: { label: "View progress", url },
+        footerText: "HypeBite Hosting",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.server_ready": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const address = pickText(payload, ["connectionAddress", "address"])
+      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "success",
+        title: "Server is ready",
+        description: `${service} finished installing and is ready to manage.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: "Ready", inline: true },
+          ...(nodeLocation ? [{ name: "Location", value: nodeLocation, inline: true }] : []),
+          ...(address ? [{ name: "Address", value: address, inline: false }] : []),
+        ],
+        action: { label: "Manage server", url },
+        footerText: "HypeBite Hosting",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.install_failed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const reason = pickText(payload, ["reason"])
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "danger",
+        title: "Server installation failed",
+        description: `Installation for ${service} did not complete.${reason ? ` Detail: ${reason}.` : ""} Our team has been flagged to review this setup.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: "Provisioning failed", inline: true },
+        ],
+        action: { label: "View service", url },
+        footerText: "HypeBite Hosting",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.upgrade_completed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const fromPlan = pickText(payload, ["fromPlanName", "fromPlan"])
+      const toPlan = pickText(payload, ["toPlanName", "toPlan"])
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "success",
+        title: "Plan upgrade completed",
+        description: `Your plan change for ${service} has been applied.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          ...(fromPlan ? [{ name: "Previous plan", value: fromPlan, inline: true }] : []),
+          ...(toPlan ? [{ name: "New plan", value: toPlan, inline: true }] : []),
+        ],
+        action: { label: "Manage server", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.renewal_reminder": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const amount = resolveAmountInr(payload)
+      const dueDate = formatDateOnly(payload.dueDate ?? payload.renewalAt) ?? time.display
+      const url = sanitizeHttpUrl(payload.invoiceUrl ?? payload.serviceUrl, resolveServiceActionUrl(payload))
+
+      return buildDiscordEmbed({
+        tone: "warning",
+        title: `Renewal reminder — ${service}`,
+        description: `${service} is scheduled to renew on ${dueDate}. Keep payment current to avoid interruption.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Renewal date", value: dueDate, inline: true },
+          ...(payload.amountPaise !== undefined || payload.amountInr !== undefined || payload.amount !== undefined
+            ? [{ name: "Amount", value: amount, inline: true }]
+            : []),
+        ],
+        action: { label: "Review billing", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.hourly_expired": {
+      const service = buildPlanLabel(payload) ?? "Hourly Lab Server"
+      const expiredAt = formatDateOnly(payload.expiredAt) ?? time.display
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "warning",
+        title: "Hourly Lab session expired",
+        description: `Your Hourly Lab session (${service}) reached the end of its purchased window and was paused.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: "Expired", inline: true },
+          { name: "Ended at", value: expiredAt, inline: true },
+        ],
+        action: { label: "View service", url },
+        footerText: "HypeBite Hosting",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.cancellation_scheduled": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const cancelAt = formatDateOnly(payload.cancelAt ?? payload.scheduledCancelAt) ?? time.display
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "warning",
+        title: "Cancellation scheduled",
+        description: `${service} is scheduled to cancel at the end of your current term. Auto-renew has been turned off.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          { name: "Status", value: "Pending cancellation", inline: true },
+          { name: "Ends on", value: cancelAt, inline: true },
+        ],
+        action: { label: "View service", url },
+        footerText: "HypeBite Billing",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.migration_completed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const fromLocation = pickText(payload, ["fromLocation"])
+      const toLocation = pickText(payload, ["toLocation", "location"])
+      const address = pickText(payload, ["connectionAddress", "address"])
+      const url = resolveServiceActionUrl(payload)
+
+      return buildDiscordEmbed({
+        tone: "success",
+        title: "Server migration completed",
+        description: `${service} has been moved to its new location.`,
+        fields: [
+          { name: "Service", value: service, inline: false },
+          ...(fromLocation ? [{ name: "From", value: fromLocation, inline: true }] : []),
+          ...(toLocation ? [{ name: "To", value: toLocation, inline: true }] : []),
+          ...(address ? [{ name: "Address", value: address, inline: false }] : []),
+        ],
+        action: { label: "Manage server", url },
+        footerText: "HypeBite Hosting",
+        timestamp: time.iso,
+      })
+    }
+
+    case "hosting.maintenance_announced": {
+      const title = pickText(payload, ["title"]) ?? "Scheduled maintenance"
+      const location = pickText(payload, ["location"]) ?? "All locations"
+      const windowStart = formatUtcTimestamp(payload.startsAt ?? payload.occurredAt).display
+      const windowEnd = payload.endsAt ? formatUtcTimestamp(payload.endsAt).display : undefined
+      const description = pickText(payload, ["description", "message"]) ?? "Maintenance has been scheduled for HypeBite infrastructure."
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/dashboard/announcements"))
+
+      return buildDiscordEmbed({
+        tone: "info",
+        title,
+        description,
+        fields: [
+          { name: "Scope", value: location, inline: true },
+          { name: "Starts", value: windowStart, inline: true },
+          ...(windowEnd ? [{ name: "Ends", value: windowEnd, inline: true }] : []),
+        ],
+        action: { label: "View details", url },
+        footerText: "HypeBite Operations",
         timestamp: time.iso,
       })
     }
@@ -1220,6 +1429,239 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
           { label: "Status", value: status },
         ],
         cta: { label: "Open dashboard", url: dashboardUrl },
+      })
+    }
+
+    case "hosting.install_started": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const serviceId = pickText(payload, ["serviceId"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Installation started — ${service}`, {
+        tone: "info",
+        statusLabel: "Installing",
+        preheader: `We started installing ${service}.`,
+        heading: "Server installation started",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `We started setting up ${service}. We will notify you as soon as installation finishes and your server is ready.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
+          ...(nodeLocation ? [{ label: "Location", value: nodeLocation }] : []),
+          { label: "Status", value: "Installing" },
+        ],
+        cta: { label: "View progress", url },
+      })
+    }
+
+    case "hosting.server_ready": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const address = pickText(payload, ["connectionAddress", "address"])
+      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const serviceId = pickText(payload, ["serviceId"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Your server is ready — ${service}`, {
+        tone: "success",
+        statusLabel: "Ready",
+        preheader: `${service} finished installing and is ready to manage.`,
+        heading: "Your server is ready",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `${service} finished installing and is ready to use from your dashboard.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
+          ...(nodeLocation ? [{ label: "Location", value: nodeLocation }] : []),
+          ...(address ? [{ label: "Connection address", value: address, monospace: true }] : []),
+          { label: "Status", value: "Ready" },
+        ],
+        cta: { label: "Manage server", url },
+      })
+    }
+
+    case "hosting.install_failed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const reason = pickText(payload, ["reason"])
+      const serviceId = pickText(payload, ["serviceId"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Installation failed — ${service}`, {
+        tone: "danger",
+        statusLabel: "Provisioning Failed",
+        preheader: `Installation for ${service} did not complete.`,
+        heading: "Server installation failed",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `We could not finish installing ${service}. Our team has recorded the failure for review so we can resolve it quickly.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
+          ...(reason ? [{ label: "Detail", value: reason }] : []),
+          { label: "Status", value: "Provisioning failed" },
+        ],
+        cta: { label: "View service", url },
+      })
+    }
+
+    case "hosting.upgrade_completed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const fromPlan = pickText(payload, ["fromPlanName", "fromPlan"])
+      const toPlan = pickText(payload, ["toPlanName", "toPlan"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Plan upgraded — ${service}`, {
+        tone: "success",
+        statusLabel: "Upgraded",
+        preheader: `Your plan upgrade for ${service} is active.`,
+        heading: "Plan upgrade completed",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [`Your plan change for ${service} has been applied.`],
+        rows: [
+          { label: "Service", value: service },
+          ...(fromPlan ? [{ label: "Previous plan", value: fromPlan }] : []),
+          ...(toPlan ? [{ label: "New plan", value: toPlan }] : []),
+        ],
+        cta: { label: "Manage server", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "hosting.renewal_reminder": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const amount = resolveAmountInr(payload)
+      const dueDate = formatDateOnly(payload.dueDate ?? payload.renewalAt) ?? time.display
+      const hasAmount =
+        payload.amountPaise !== undefined || payload.amountInr !== undefined || payload.amount !== undefined
+      const name = pickText(payload, ["customerName", "name"])
+      const url = sanitizeHttpUrl(payload.invoiceUrl ?? payload.serviceUrl, resolveServiceActionUrl(payload))
+
+      return renderEmailLayout(`Renewal reminder — ${service}`, {
+        tone: "warning",
+        statusLabel: "Renewal Due",
+        preheader: `${service} renews on ${dueDate}.`,
+        heading: "Upcoming service renewal",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `${service} is scheduled to renew on ${dueDate}. Review billing to keep your server running without interruption.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          { label: "Renewal date", value: dueDate },
+          ...(hasAmount ? [{ label: "Amount", value: amount }] : []),
+        ],
+        cta: { label: "Review billing", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "hosting.hourly_expired": {
+      const service = buildPlanLabel(payload) ?? "Hourly Lab Server"
+      const expiredAt = formatDateOnly(payload.expiredAt) ?? time.display
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Hourly Lab expired — ${service}`, {
+        tone: "warning",
+        statusLabel: "Expired",
+        preheader: `${service} reached the end of its purchased window.`,
+        heading: "Hourly Lab session expired",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `Your Hourly Lab session (${service}) reached the end of its purchased window and was paused. Hourly sessions do not auto-renew.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          { label: "Status", value: "Expired" },
+          { label: "Ended at", value: expiredAt },
+        ],
+        cta: { label: "View service", url },
+      })
+    }
+
+    case "hosting.cancellation_scheduled": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const cancelAt = formatDateOnly(payload.cancelAt ?? payload.scheduledCancelAt) ?? time.display
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Cancellation scheduled — ${service}`, {
+        tone: "warning",
+        statusLabel: "Pending Cancellation",
+        preheader: `${service} is scheduled to cancel on ${cancelAt}.`,
+        heading: "Cancellation scheduled",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `We scheduled cancellation for ${service} at the end of your current term and turned off auto-renew.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          { label: "Status", value: "Pending cancellation" },
+          { label: "Ends on", value: cancelAt },
+        ],
+        cta: { label: "View service", url },
+        supportEmail: BRAND.billingEmail,
+      })
+    }
+
+    case "hosting.migration_completed": {
+      const service = buildPlanLabel(payload) ?? "Hosting Service"
+      const fromLocation = pickText(payload, ["fromLocation"])
+      const toLocation = pickText(payload, ["toLocation", "location"])
+      const address = pickText(payload, ["connectionAddress", "address"])
+      const name = pickText(payload, ["customerName", "name"])
+      const url = resolveServiceActionUrl(payload)
+
+      return renderEmailLayout(`Migration completed — ${service}`, {
+        tone: "success",
+        statusLabel: "Migrated",
+        preheader: `${service} moved to ${toLocation ?? "its new location"}.`,
+        heading: "Server migration completed",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          `${service} has been moved to its new location. Update your client if the connection address changed.`,
+        ],
+        rows: [
+          { label: "Service", value: service },
+          ...(fromLocation ? [{ label: "Previous location", value: fromLocation }] : []),
+          ...(toLocation ? [{ label: "New location", value: toLocation }] : []),
+          ...(address ? [{ label: "Connection address", value: address, monospace: true }] : []),
+        ],
+        cta: { label: "Manage server", url },
+      })
+    }
+
+    case "hosting.maintenance_announced": {
+      const title = pickText(payload, ["title"]) ?? "Scheduled maintenance"
+      const location = pickText(payload, ["location"]) ?? "All locations"
+      const windowStart = formatUtcTimestamp(payload.startsAt ?? payload.occurredAt).display
+      const windowEnd = payload.endsAt ? formatUtcTimestamp(payload.endsAt).display : undefined
+      const description =
+        pickText(payload, ["description", "message"]) ??
+        "Maintenance has been scheduled for HypeBite infrastructure."
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/dashboard/announcements"))
+
+      return renderEmailLayout(`Maintenance: ${title}`, {
+        tone: "info",
+        statusLabel: "Maintenance",
+        preheader: `${location} · Starts ${windowStart}.`,
+        heading: title,
+        paragraphs: [description],
+        rows: [
+          { label: "Scope", value: location },
+          { label: "Starts", value: windowStart },
+          ...(windowEnd ? [{ label: "Ends", value: windowEnd }] : []),
+        ],
+        cta: { label: "View details", url },
       })
     }
 

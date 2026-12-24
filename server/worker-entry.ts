@@ -3,6 +3,7 @@ import { runMigrations } from "./db/migrate.ts"
 import { closePool } from "./db/pool.ts"
 import { startPendingInvoiceCleanupLoop } from "./jobs/pending-invoice-cleanup.ts"
 import { startRenewalSchedulerLoop } from "./jobs/renewal-scheduler.ts"
+import { startServerSyncLoop } from "./jobs/server-sync-worker.ts"
 import { startDiscordPresence } from "./notifications/discord-presence.ts"
 import { startNotificationWorkerLoop } from "./notifications/worker.ts"
 
@@ -14,11 +15,13 @@ async function main() {
   const stopWorker = startNotificationWorkerLoop()
   const stopCleanup = startPendingInvoiceCleanupLoop()
   const stopRenewals = startRenewalSchedulerLoop()
+  const stopSync = startServerSyncLoop()
   const stopPresence = startDiscordPresence()
 
   const shutdown = async (signal: string) => {
     console.log(`[worker] Received ${signal}, stopping...`)
     stopPresence()
+    stopSync()
     stopRenewals()
     stopCleanup()
     stopWorker()
