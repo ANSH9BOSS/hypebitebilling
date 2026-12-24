@@ -1,0 +1,27 @@
+import { config } from "./config.ts"
+import { runMigrations } from "./db/migrate.ts"
+import { closePool } from "./db/pool.ts"
+import { startNotificationWorkerLoop } from "./notifications/worker.ts"
+
+async function main() {
+  if (config.AUTO_MIGRATE) {
+    await runMigrations()
+  }
+
+  const stop = startNotificationWorkerLoop()
+
+  const shutdown = async (signal: string) => {
+    console.log(`[worker] Received ${signal}, stopping...`)
+    stop()
+    await closePool()
+    process.exit(0)
+  }
+
+  process.on("SIGTERM", () => void shutdown("SIGTERM"))
+  process.on("SIGINT", () => void shutdown("SIGINT"))
+}
+
+main().catch((err) => {
+  console.error("[worker] Fatal startup error:", (err as Error).message)
+  process.exit(1)
+})

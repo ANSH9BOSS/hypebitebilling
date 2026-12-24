@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hypebite}
+      POSTGRES_USER: ${POSTGRES_USER:-hypebite}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - hypebite_pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Private only — do NOT expose 5432 on the host network.
+
+  migrate:
+    build: .
+    command: ["node", "dist-server/scripts/migrate.js"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hypebite}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hypebite}
+      AUTO_MIGRATE: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: "no"
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgres://${POSTGRES_USER:-hypebite}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hypebite}
+      AUTO_MIGRATE: "false"
+    ports:
+      # Bind only to loopback so existing reverse proxy routes on the VPS remain untouched
+      - "127.0.0.1:${APP_HOST_PORT:-3080}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health | grep -q '\"ok\":true'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build: .
+    command: ["node", "dist-server/server/worker-entry.js"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-hypebite}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hypebite}
+      AUTO_MIGRATE: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+
+volumes:
+  hypebite_pg_data:
+
+networks:
+  internal:
+    driver: bridge

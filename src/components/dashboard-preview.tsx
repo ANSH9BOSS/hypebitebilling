@@ -108,9 +108,15 @@ function Rise({
 export function DashboardPreview({
   locked,
   onSignOut,
+  onNavigate,
+  isStaff = false,
+  userLabel,
 }: {
   locked: boolean
   onSignOut: () => void
+  onNavigate?: (path: string) => void
+  isStaff?: boolean
+  userLabel?: string
 }) {
   const high = Math.max(...byDay)
   const away = locked ? "opacity-0" : ""
@@ -123,13 +129,45 @@ export function DashboardPreview({
           <span className="mr-4 ml-2.5 text-lg font-semibold tracking-tight max-[420px]:hidden">
             HypeBite
           </span>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className={`ml-auto h-9 rounded-full border border-input px-4 text-sm font-medium whitespace-nowrap shrink-0 transition-[color,background-color,opacity] duration-300 hover:bg-accent hover:text-accent-foreground active:bg-accent/70 ${focusRing} ${away}`}
-          >
-            Sign out
-          </button>
+          {onNavigate && !locked && (
+            <nav className="flex items-center gap-1.5 text-sm">
+              <button
+                type="button"
+                onClick={() => onNavigate("/account/security")}
+                className={`h-9 rounded-full px-3 font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${focusRing} ${away}`}
+              >
+                Security
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate("/checkout")}
+                className={`h-9 rounded-full px-3 font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-sm:hidden ${focusRing} ${away}`}
+              >
+                Checkout
+              </button>
+              {isStaff && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate("/staff")}
+                  className={`h-9 rounded-full px-3 font-medium text-primary transition-colors hover:bg-accent ${focusRing} ${away}`}
+                >
+                  Staff
+                </button>
+              )}
+            </nav>
+          )}
+          <div className="ml-auto flex items-center gap-2.5">
+            {userLabel && !locked && (
+              <span className="text-xs text-muted-foreground max-md:hidden">{userLabel}</span>
+            )}
+            <button
+              type="button"
+              onClick={onSignOut}
+              className={`h-9 rounded-full border border-input px-4 text-sm font-medium whitespace-nowrap shrink-0 transition-[color,background-color,opacity] duration-300 hover:bg-accent hover:text-accent-foreground active:bg-accent/70 ${focusRing} ${away}`}
+            >
+              Sign out
+            </button>
+          </div>
         </div>
       </header>
 

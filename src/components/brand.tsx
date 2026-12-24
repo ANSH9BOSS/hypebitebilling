@@ -1,26 +1,13 @@
-import * as React from "react"
-
 export function HypeBiteMark({ className = "size-8" }: { className?: string }) {
-  const id = React.useId()
   return (
-    <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#fbbf24" />
-          <stop offset="1" stopColor="#d97706" />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="8" fill={`url(#${id})`} />
-      {/* Geometric H / server-bite glyph */}
-      <path
-        d="M9 8.5v15M23 8.5v15M9 16h14M16 11.5l3.5 4.5-3.5 4.5"
-        fill="none"
-        stroke="#14110b"
-        strokeWidth="2.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
+    <img
+      src="/hypebite-logo.png"
+      alt="HypeBite Hosting logo"
+      width={32}
+      height={32}
+      className={`${className} shrink-0 select-none object-contain drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]`}
+      draggable={false}
+    />
   )
 }
 
@@ -33,7 +20,7 @@ export function HypeBiteWordmark({
 }) {
   return (
     <span className={`inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 ${className}`}>
-      <HypeBiteMark className={compact ? "size-7" : "size-8"} />
+      <HypeBiteMark className={compact ? "size-7" : "size-9"} />
       <span className="font-[family-name:var(--font-display)] text-[17px] font-semibold tracking-[-0.02em] text-foreground">
         HypeBite
         {!compact && <span className="ml-1 font-medium text-muted-foreground">Hosting</span>}
