@@ -45,6 +45,13 @@ const envSchema = z.object({
   SMTP_PASS: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
 
+  // Cashfree Payments PG (sandbox by default; live requires explicit CASHFREE_LIVE_ENABLED=true)
+  CASHFREE_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+  CASHFREE_CLIENT_ID: z.string().optional(),
+  CASHFREE_CLIENT_SECRET: z.string().optional(),
+  CASHFREE_API_VERSION: z.string().default("2025-01-01"),
+  CASHFREE_LIVE_ENABLED: booleanEnv,
+
   // Worker tuning
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2000),
   WORKER_BATCH_SIZE: z.coerce.number().int().positive().default(10),
@@ -79,6 +86,11 @@ export const config = {
   discordRedirectUri: (parsed.DISCORD_REDIRECT_URI ?? `${canonicalAppUrl}/api/auth/callback/discord`).replace(/\/+$/, ""),
   discordOAuthConfigured: Boolean(parsed.DISCORD_CLIENT_ID && parsed.DISCORD_CLIENT_SECRET),
   discordBotConfigured: Boolean(parsed.DISCORD_BOT_TOKEN),
+  cashfreeConfigured: Boolean(
+    parsed.CASHFREE_CLIENT_ID?.trim() &&
+      parsed.CASHFREE_CLIENT_SECRET?.trim() &&
+      (parsed.CASHFREE_ENV === "sandbox" || parsed.CASHFREE_LIVE_ENABLED)
+  ),
   discordGuildConfigured: Boolean(parsed.DISCORD_BOT_TOKEN && parsed.DISCORD_GUILD_ID?.trim()),
   discordInviteUrl: (() => {
     const raw = parsed.DISCORD_INVITE_URL?.trim()

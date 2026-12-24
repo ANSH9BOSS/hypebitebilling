@@ -88,6 +88,20 @@ Avatar upload is **not** exposed in Profile Settings; avatars are synced read-on
 | `GET/POST` | `/api/staff/tickets`, `/:id`, `/:id/replies` | Staff + MFA | Staff ticket queue (includes `is_internal_note`), replies with customer email + Discord DM alert, and internal staff-only notes. |
 | `GET/POST/PATCH` | `/api/staff/announcements`, `/:id` | Staff + MFA | Create, edit, publish, and unpublish announcements. |
 
+## Cashfree Payments PG (API Version `2025-01-01`)
+
+| Method | Path | Auth | Notes |
+| --- | --- | --- | --- |
+| `GET` | `/api/payments/config` | Public | Safe public status only: `{ enabled, provider: "cashfree", mode: "sandbox" \| "production" }`. |
+| `POST` | `/api/invoices/:invoiceId/payments/cashfree` | Onboarding Complete | Verifies ownership and payable status (`awaiting_payment`). Reads amount/currency from stored invoice (integer paise internally). Reuses active payable order or creates a Cashfree order using `x-idempotency-key`. Returns `{ orderId, cfOrderId, paymentSessionId, environment, amountPaise, currency }`. |
+| `POST` | `/api/invoices/:invoiceId/payments/reconcile` | Session | Server-side Cashfree status check (`GET /pg/orders/:orderId/payments`) to reconcile delayed webhooks. Never trusts return URL query parameters. |
+| `POST` | `/api/webhooks/cashfree` | HMAC Signature | Raw-body endpoint mounted before `express.json()`, exempt from CSRF Origin checks. Verifies `base64(HMAC-SHA256(x-webhook-timestamp + rawBody, CASHFREE_CLIENT_SECRET))` via `timingSafeEqual`. Deduplicates in `webhook_events` and by `provider_payment_id`. Atomically transitions invoice to `paid` and queues one `billing.invoice_paid` email + Discord DM. Flags distinct duplicate successful payments for review without sending a second receipt. |
+
+- **Webhook URL:** `https://billing.hypebite.host/api/webhooks/cashfree`
+- **Return URL:** `https://billing.hypebite.host/invoices/{invoiceId}?payment_return=1&order_id={order_id}`
+- **Safety Latch:** `CASHFREE_ENV=sandbox` by default. Production requires both `CASHFREE_ENV=production` and `CASHFREE_LIVE_ENABLED=true`.
+- **Provisioning:** Server provisioning remains disabled in this milestone.
+
 ## Security Controls
 
 - **Deny by default & server authority:** Roles, user IDs, prices, currency (`INR`), `awaiting_payment` status, and timestamps are always derived server-side.

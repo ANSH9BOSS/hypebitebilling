@@ -66,6 +66,8 @@ export function noStoreApiCache(req: Request, res: Response, next: NextFunction)
  */
 export function csrfOriginGuard(req: Request, res: Response, next: NextFunction): void {
   if (!MUTATION_METHODS.has(req.method)) return next()
+  // Provider webhooks are server-to-server and strictly authenticated via HMAC signatures.
+  if (req.path === "/webhooks/cashfree") return next()
 
   const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : ""
   const refererHeader = typeof req.headers.referer === "string" ? req.headers.referer.trim() : ""

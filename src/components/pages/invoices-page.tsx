@@ -1,7 +1,9 @@
-import { ArrowLeft, ArrowRight, FileText, Loader2, Mail, Printer } from "lucide-react"
+import { ArrowLeft, ArrowRight, CheckCircle2, CreditCard, FileText, Loader2, Mail, Printer } from "lucide-react"
 import * as React from "react"
 import { storefrontApi, type AuthUser, type InvoiceRecord } from "../../api"
 import { formatINR } from "../../catalog/pricing"
+import { apiJson } from "../../lib/auth-client"
+import { openCashfreeCheckout } from "../../lib/cashfree-client"
 import { RouteLink } from "../../router"
 import { DiscordIcon } from "../brand"
 import { DashboardShell } from "../dashboard/dashboard-shell"
@@ -58,6 +60,80 @@ export function InvoicesPage({
   // Invoice detail view (`/invoices/:id`)
   const [fetchedInvoice, setFetchedInvoice] = React.useState<InvoiceRecord | null>(null)
   const [fetchingDetail, setFetchingDetail] = React.useState(false)
+  const [payConfig, setPayConfig] = React.useState<{ enabled: boolean; mode: "sandbox" | "production" } | null>(null)
+  const [payBusy, setPayBusy] = React.useState(false)
+  const [payBanner, setPayBanner] = React.useState<{ tone: "success" | "warning" | "error" | "info"; text: string } | null>(null)
+
+  const isPaymentReturn = Boolean(queryParams?.get("payment_return"))
+
+  React.useEffect(() => {
+    if (!selectedInvoiceId) return
+    let active = true
+    void (async () => {
+      const cfg = await apiJson<{ enabled: boolean; mode: "sandbox" | "production" }>("/api/payments/config")
+      if (active && cfg.ok) setPayConfig({ enabled: cfg.data.enabled, mode: cfg.data.mode })
+    })()
+    return () => {
+      active = false
+    }
+  }, [selectedInvoiceId])
+
+  // Server-side reconciliation on Cashfree return (NEVER trusts return URL query params!)
+  React.useEffect(() => {
+    if (!selectedInvoiceId || !isPaymentReturn || !user) return
+    let active = true
+    setPayBanner({ tone: "info", text: "Verifying your payment status with HypeBite…" })
+    void (async () => {
+      const rec = await apiJson<{ invoiceStatus?: string; paymentStatus?: string; canRetry?: boolean }>(
+        `/api/invoices/${encodeURIComponent(selectedInvoiceId)}/payments/reconcile`,
+        { method: "POST" }
+      )
+      try {
+        const latest = await storefrontApi.getInvoice(selectedInvoiceId)
+        if (active && latest) setFetchedInvoice(latest)
+      } catch {
+        // Keep existing display if refresh fails
+      }
+      if (!active) return
+      if (rec.ok && rec.data.invoiceStatus === "paid") {
+        setPayBanner({ tone: "success", text: "Payment confirmed. Your invoice is now Paid and your receipt has been queued." })
+      } else if (rec.ok && rec.data.paymentStatus === "user_dropped") {
+        setPayBanner({ tone: "warning", text: "Payment was canceled before completion. You can try again below." })
+      } else if (rec.ok && rec.data.paymentStatus === "failed") {
+        setPayBanner({ tone: "error", text: "Your payment attempt failed. No amount was applied; you can retry below." })
+      } else {
+        setPayBanner({ tone: "info", text: "Payment confirmation is still pending. Refresh this page in a moment if you completed checkout." })
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [selectedInvoiceId, isPaymentReturn, user])
+
+  const handlePayWithCashfree = async (targetInvoiceId: string) => {
+    setPayBusy(true)
+    setPayBanner(null)
+    try {
+      const res = await apiJson<{
+        orderId?: string
+        paymentSessionId?: string
+        environment?: "sandbox" | "production"
+        error?: string
+      }>(`/api/invoices/${encodeURIComponent(targetInvoiceId)}/payments/cashfree`, { method: "POST" })
+      if (!res.ok || !res.data.paymentSessionId || !res.data.environment) {
+        setPayBanner({ tone: "error", text: res.data?.error ?? "Could not start Cashfree checkout." })
+        return
+      }
+      await openCashfreeCheckout({
+        paymentSessionId: res.data.paymentSessionId,
+        environment: res.data.environment,
+      })
+    } catch (err) {
+      setPayBanner({ tone: "error", text: (err as Error).message || "Could not open Cashfree checkout." })
+    } finally {
+      setPayBusy(false)
+    }
+  }
 
   const cachedInvoice = selectedInvoiceId
     ? invoices.find(
@@ -90,7 +166,7 @@ export function InvoicesPage({
   }, [selectedInvoiceId, cachedInvoice, user])
 
   if (selectedInvoiceId) {
-    const invoice = cachedInvoice ?? fetchedInvoice
+    const invoice = fetchedInvoice ?? cachedInvoice
     if (fetchingDetail && !invoice) {
       return (
         <div className="mx-auto max-w-3xl px-4 py-16 text-center sm:px-6 lg:px-8">
@@ -160,12 +236,52 @@ export function InvoicesPage({
               </p>
             </div>
             <div className="text-left sm:text-right">
-              <div className="text-xs text-muted-foreground">Amount due</div>
+              <div className="text-xs text-muted-foreground">
+                {invoice.status === "paid" ? "Amount paid" : "Amount due"}
+              </div>
               <div className="mt-0.5 font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
                 {formatINR(invoice.amountDuePaise)}
               </div>
+              {invoice.status === "awaiting_payment" && payConfig?.enabled && (
+                <div className="mt-3 flex flex-col items-start gap-1.5 sm:items-end print:hidden">
+                  <button
+                    type="button"
+                    disabled={payBusy}
+                    onClick={() => void handlePayWithCashfree(invoice.id)}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {payBusy ? <Loader2 className="size-4 animate-spin" /> : <CreditCard className="size-4" />}
+                    <span>Pay {formatINR(invoice.amountDuePaise)}</span>
+                  </button>
+                  {payConfig.mode === "sandbox" && (
+                    <span className="text-[11px] text-warning">Cashfree Sandbox mode</span>
+                  )}
+                </div>
+              )}
+              {invoice.status === "paid" && (
+                <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-success/35 bg-success/10 px-3 py-1 text-xs font-medium text-success">
+                  <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                  <span>Paid</span>
+                </div>
+              )}
             </div>
           </div>
+
+          {payBanner && (
+            <div
+              className={`mt-5 rounded-xl border px-4 py-3 text-sm print:hidden ${
+                payBanner.tone === "success"
+                  ? "border-success/35 bg-success/10 text-success"
+                  : payBanner.tone === "error"
+                    ? "border-destructive/40 bg-destructive/10 text-destructive"
+                    : payBanner.tone === "warning"
+                      ? "border-warning/35 bg-warning/10 text-warning"
+                      : "border-border bg-surface-subtle text-foreground"
+              }`}
+            >
+              {payBanner.text}
+            </div>
+          )}
 
           {invoice.simulated && (
             <div className="mt-5 rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 text-xs text-warning">

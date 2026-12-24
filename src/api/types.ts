@@ -134,7 +134,7 @@ export interface QuoteResponse {
   simulated?: boolean
 }
 
-export type InvoiceStatus = "awaiting_payment" | "paid_preview" | "cancelled"
+export type InvoiceStatus = "awaiting_payment" | "paid" | "paid_preview" | "cancelled" | "refunded"
 
 export interface InvoiceLineItem {
   description: string

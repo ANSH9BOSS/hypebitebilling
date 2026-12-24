@@ -13,6 +13,7 @@ import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
+import { cashfreeWebhookHandler, paymentsRouter } from "./routes/payments.ts"
 import { profileRouter } from "./routes/profile.ts"
 import { protectedRouter } from "./routes/protected.ts"
 import { storefrontRouter } from "./routes/storefront.ts"
@@ -42,16 +43,17 @@ export function createApp() {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
+          scriptSrc: ["'self'", "'unsafe-inline'", "https://sdk.cashfree.com"],
           styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
           fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
           imgSrc: ["'self'", "data:", "blob:", "https://cdn.discordapp.com"],
-          connectSrc: ["'self'"],
+          connectSrc: ["'self'", "https://sandbox.cashfree.com", "https://api.cashfree.com"],
+          frameSrc: ["'self'", "https://sandbox.cashfree.com", "https://api.cashfree.com", "https://*.cashfree.com"],
           workerSrc: ["'self'", "blob:"],
           frameAncestors: ["'none'"],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
-          formAction: ["'self'", "https://discord.com"],
+          formAction: ["'self'", "https://discord.com", "https://sandbox.cashfree.com", "https://api.cashfree.com", "https://*.cashfree.com"],
         },
       },
       crossOriginEmbedderPolicy: false,
@@ -109,6 +111,14 @@ export function createApp() {
   )
   app.use("/api/auth/discord", express.json({ limit: "32kb" }), discordRouter)
 
+  // Raw-body provider webhook MUST be mounted BEFORE global express.json()
+  app.post(
+    "/api/webhooks/cashfree",
+    express.raw({ type: "application/json", limit: "256kb" }),
+    pgRateLimit({ name: "cashfree_webhook", windowSeconds: 60, max: 120 }),
+    cashfreeWebhookHandler
+  )
+
   // Better Auth catch-all MUST be mounted before global express.json()
   app.all("/api/auth/*", toNodeHandler(auth))
 
@@ -119,6 +129,7 @@ export function createApp() {
   app.use("/api/account", profileRouter)
   app.use("/api/storefront", storefrontRouter)
   app.use("/api", apiV1Router)
+  app.use("/api", paymentsRouter)
   app.use("/api", dashboardRouter)
   app.use("/api", protectedRouter)
 

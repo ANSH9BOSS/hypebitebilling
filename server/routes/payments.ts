@@ -1,0 +1,643 @@
+import crypto from "node:crypto"
+import { Router, type Request, type Response } from "express"
+import { config } from "../config.ts"
+import { getPool, withTransaction } from "../db/pool.ts"
+import {
+  createCashfreeOrder,
+  fetchCashfreeOrderPayments,
+  inrToPaise,
+  isCashfreeActive,
+  verifyCashfreeWebhookSignature,
+} from "../lib/cashfree.ts"
+import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
+import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
+import { pgRateLimit } from "../middleware/security.ts"
+import { enqueueNotification } from "../notifications/outbox.ts"
+import { loadUserProfile } from "./profile.ts"
+
+export const paymentsRouter = Router()
+
+const payCreateLimiter = pgRateLimit({ name: "cashfree_create_order", windowSeconds: 60, max: 12 })
+const reconcileLimiter = pgRateLimit({ name: "cashfree_reconcile", windowSeconds: 60, max: 20 })
+
+interface InvoiceRow {
+  id: string
+  invoice_number: string
+  user_id: string
+  status: string
+  status_label: string
+  amount_due_paise: number
+  currency: string
+  plan_name: string
+  location: string
+  customer_email: string
+  customer_name: string
+  due_at: Date
+}
+
+interface PaymentOrderRow {
+  id: string
+  invoice_id: string
+  user_id: string
+  provider: string
+  environment: "sandbox" | "production"
+  order_id: string
+  cf_order_id: string | null
+  payment_session_id: string | null
+  amount_paise: number
+  currency: string
+  status: string
+  expires_at: Date
+}
+
+export interface ProcessPaymentResult {
+  outcome:
+    | "paid"
+    | "duplicate_event"
+    | "flagged_duplicate_paid"
+    | "failed"
+    | "user_dropped"
+    | "pending"
+    | "amount_mismatch"
+    | "currency_mismatch"
+    | "order_not_found"
+    | "ignored_out_of_order"
+  invoiceId?: string
+  invoiceStatus?: string
+}
+
+/**
+ * Shared atomic payment processor invoked by both Cashfree webhooks and server-side reconciliation.
+ * Never trusts frontend inputs. Always verifies order, amount, currency, and provider payment ID uniqueness.
+ */
+export async function applyVerifiedCashfreePayment(input: {
+  orderId: string
+  providerPaymentId: string
+  paymentStatus: string
+  paymentAmount: unknown
+  paymentCurrency?: string
+  paymentGroup?: string
+  paymentTime?: string
+  paymentMessage?: string
+}): Promise<ProcessPaymentResult> {
+  const cfStatus = input.paymentStatus.trim().toUpperCase()
+  const amountPaise = inrToPaise(input.paymentAmount)
+  const currency = (input.paymentCurrency ?? "").trim().toUpperCase()
+
+  return withTransaction(async (client) => {
+    const { rows: orderRows } = await client.query<PaymentOrderRow>(
+      `SELECT * FROM "payment_orders" WHERE "order_id" = $1 LIMIT 1 FOR UPDATE`,
+      [input.orderId]
+    )
+    const order = orderRows[0]
+    if (!order) {
+      return { outcome: "order_not_found" as const }
+    }
+
+    const { rows: invRows } = await client.query<InvoiceRow>(
+      `SELECT * FROM "invoices" WHERE "id" = $1 LIMIT 1 FOR UPDATE`,
+      [order.invoice_id]
+    )
+    const inv = invRows[0]
+    if (!inv) {
+      return { outcome: "order_not_found" as const }
+    }
+
+    // Strict deduplication by provider_payment_id
+    const { rows: existingPay } = await client.query<{ id: string; status: string }>(
+      `SELECT "id", "status" FROM "payments" WHERE "provider_payment_id" = $1 LIMIT 1`,
+      [input.providerPaymentId]
+    )
+    if (existingPay.length > 0) {
+      return { outcome: "duplicate_event" as const, invoiceId: inv.id, invoiceStatus: inv.status }
+    }
+
+    const summaryJson = JSON.stringify({
+      orderId: order.order_id,
+      cfPaymentId: input.providerPaymentId,
+      cfStatus,
+      paymentGroup: input.paymentGroup ?? null,
+      paymentTime: input.paymentTime ?? null,
+      paymentMessage: input.paymentMessage ? String(input.paymentMessage).slice(0, 200) : null,
+    })
+
+    if (cfStatus === "SUCCESS") {
+      if (currency !== "INR" || currency !== inv.currency) {
+        return { outcome: "currency_mismatch" as const, invoiceId: inv.id, invoiceStatus: inv.status }
+      }
+      if (amountPaise === null || amountPaise !== order.amount_paise || amountPaise !== inv.amount_due_paise) {
+        return { outcome: "amount_mismatch" as const, invoiceId: inv.id, invoiceStatus: inv.status }
+      }
+
+      // If invoice is ALREADY paid and a DISTINCT provider_payment_id succeeded -> flag for review, NO 2nd receipt!
+      if (inv.status === "paid") {
+        await client.query(
+          `INSERT INTO "payments" (
+             "id", "invoice_id", "payment_order_id", "user_id", "provider", "environment",
+             "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+             "flagged_for_review", "flag_reason", "raw_summary_json", "paid_at"
+           ) VALUES ($1,$2,$3,$4,'cashfree',$5,$6,$7,'INR','flagged_duplicate_paid',$8,true,$9,$10::jsonb,now())`,
+          [
+            generateId(),
+            inv.id,
+            order.id,
+            inv.user_id,
+            order.environment,
+            input.providerPaymentId,
+            amountPaise,
+            input.paymentGroup ?? null,
+            "Distinct successful payment received for an already-paid invoice.",
+            summaryJson,
+          ]
+        )
+        return { outcome: "flagged_duplicate_paid" as const, invoiceId: inv.id, invoiceStatus: "paid" }
+      }
+
+      if (inv.status !== "awaiting_payment") {
+        await client.query(
+          `INSERT INTO "payments" (
+             "id", "invoice_id", "payment_order_id", "user_id", "provider", "environment",
+             "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+             "flagged_for_review", "flag_reason", "raw_summary_json", "paid_at"
+           ) VALUES ($1,$2,$3,$4,'cashfree',$5,$6,$7,'INR','flagged_duplicate_paid',$8,true,$9,$10::jsonb,now())`,
+          [
+            generateId(),
+            inv.id,
+            order.id,
+            inv.user_id,
+            order.environment,
+            input.providerPaymentId,
+            amountPaise,
+            input.paymentGroup ?? null,
+            `Successful payment received while invoice status was ${inv.status}.`,
+            summaryJson,
+          ]
+        )
+        return { outcome: "flagged_duplicate_paid" as const, invoiceId: inv.id, invoiceStatus: inv.status }
+      }
+
+      // First verified payment: atomic transition -> paid + ONE receipt email + ONE Discord DM
+      await client.query(
+        `INSERT INTO "payments" (
+           "id", "invoice_id", "payment_order_id", "user_id", "provider", "environment",
+           "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+           "flagged_for_review", "raw_summary_json", "paid_at"
+         ) VALUES ($1,$2,$3,$4,'cashfree',$5,$6,$7,'INR','success',$8,false,$9::jsonb,now())`,
+        [
+          generateId(),
+          inv.id,
+          order.id,
+          inv.user_id,
+          order.environment,
+          input.providerPaymentId,
+          amountPaise,
+          input.paymentGroup ?? null,
+          summaryJson,
+        ]
+      )
+      await client.query(
+        `UPDATE "invoices" SET "status" = 'paid', "status_label" = 'Paid', "paid_at" = now(), "updated_at" = now() WHERE "id" = $1`,
+        [inv.id]
+      )
+      await client.query(
+        `UPDATE "payment_orders" SET "status" = 'paid', "updated_at" = now() WHERE "id" = $1`,
+        [order.id]
+      )
+
+      const { rows: dpRows } = await client.query<{ discord_user_id: string }>(
+        `SELECT "discord_user_id" FROM "discord_profiles" WHERE "user_id" = $1 LIMIT 1`,
+        [inv.user_id]
+      )
+      const { rows: uRows } = await client.query<{ emailVerified: boolean }>(
+        `SELECT "emailVerified" FROM "user" WHERE "id" = $1 LIMIT 1`,
+        [inv.user_id]
+      )
+
+      const receiptPayload = {
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoice_number,
+        amountPaise: inv.amount_due_paise,
+        amountInr: inv.amount_due_paise / 100,
+        serviceName: inv.plan_name,
+        planName: inv.plan_name,
+        location: inv.location,
+        paymentMethod: input.paymentGroup || "Cashfree",
+        paidAt: new Date().toISOString(),
+        invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(inv.id)}`,
+        customerName: inv.customer_name,
+      }
+
+      await enqueueNotification(
+        {
+          idempotencyKey: `billing:invoice_paid:email:${inv.id}`,
+          domain: "billing",
+          eventType: "billing.invoice_paid",
+          channel: "email",
+          recipientUserId: inv.user_id,
+          recipientAddress: inv.customer_email,
+          payload: receiptPayload,
+        },
+        client
+      )
+
+      if (dpRows[0]?.discord_user_id) {
+        await enqueueNotification(
+          {
+            idempotencyKey: `billing:invoice_paid:discord:${inv.id}`,
+            domain: "billing",
+            eventType: "billing.invoice_paid",
+            channel: "discord_dm",
+            recipientUserId: inv.user_id,
+            recipientAddress: dpRows[0].discord_user_id,
+            fallbackEmail: uRows[0]?.emailVerified ? inv.customer_email : null,
+            payload: receiptPayload,
+          },
+          client
+        )
+      }
+
+      // Server provisioning intentionally remains disabled in this milestone.
+      return { outcome: "paid" as const, invoiceId: inv.id, invoiceStatus: "paid" }
+    }
+
+    // Out-of-order failed/dropped events MUST NEVER revert a paid invoice!
+    if (inv.status === "paid") {
+      return { outcome: "ignored_out_of_order" as const, invoiceId: inv.id, invoiceStatus: "paid" }
+    }
+
+    if (cfStatus === "FAILED" || cfStatus === "USER_DROPPED") {
+      const mappedStatus = cfStatus === "USER_DROPPED" ? "user_dropped" : "failed"
+      await client.query(
+        `INSERT INTO "payments" (
+           "id", "invoice_id", "payment_order_id", "user_id", "provider", "environment",
+           "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+           "flagged_for_review", "raw_summary_json"
+         ) VALUES ($1,$2,$3,$4,'cashfree',$5,$6,$7,'INR',$8,$9,false,$10::jsonb)`,
+        [
+          generateId(),
+          inv.id,
+          order.id,
+          inv.user_id,
+          order.environment,
+          input.providerPaymentId,
+          amountPaise ?? order.amount_paise,
+          mappedStatus,
+          input.paymentGroup ?? null,
+          summaryJson,
+        ]
+      )
+      await client.query(
+        `UPDATE "payment_orders" SET "status" = $2, "updated_at" = now() WHERE "id" = $1`,
+        [order.id, mappedStatus === "user_dropped" ? "cancelled" : "failed"]
+      )
+      return { outcome: mappedStatus, invoiceId: inv.id, invoiceStatus: inv.status }
+    }
+
+    return { outcome: "pending" as const, invoiceId: inv.id, invoiceStatus: inv.status }
+  })
+}
+
+// Public safe payment configuration (never exposes credentials!)
+paymentsRouter.get("/payments/config", (_req, res) => {
+  res.json({
+    enabled: isCashfreeActive(),
+    provider: "cashfree",
+    mode: config.CASHFREE_ENV,
+  })
+})
+
+// POST /api/invoices/:invoiceId/payments/cashfree — create or reuse a payable Cashfree order
+paymentsRouter.post(
+  "/invoices/:invoiceId/payments/cashfree",
+  payCreateLimiter,
+  requireOnboardingComplete,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    if (!isCashfreeActive()) {
+      res.status(503).json({
+        error: "Online payments are not active yet.",
+        code: "PAYMENTS_DISABLED",
+      })
+      return
+    }
+
+    const lookup = String(req.params.invoiceId ?? "").trim()
+    const pool = getPool()
+    const { rows: invRows } = await pool.query<InvoiceRow>(
+      `SELECT * FROM "invoices"
+       WHERE "user_id" = $1 AND ("id" = $2 OR upper("invoice_number") = upper($2))
+       LIMIT 1`,
+      [ctx.user.id, lookup]
+    )
+    const inv = invRows[0]
+    if (!inv) {
+      res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+      return
+    }
+    if (inv.status === "paid") {
+      res.status(409).json({ error: "This invoice is already paid.", code: "ALREADY_PAID" })
+      return
+    }
+    if (inv.status !== "awaiting_payment") {
+      res.status(409).json({ error: "This invoice is not payable.", code: "INVOICE_NOT_PAYABLE" })
+      return
+    }
+
+    // Reuse an existing valid active order for double-clicks / retries
+    const { rows: existingOrders } = await pool.query<PaymentOrderRow>(
+      `SELECT * FROM "payment_orders"
+       WHERE "invoice_id" = $1 AND "environment" = $2 AND "amount_paise" = $3
+         AND "status" = 'active' AND "payment_session_id" IS NOT NULL AND "expires_at" > now() + interval '2 minutes'
+       ORDER BY "created_at" DESC
+       LIMIT 1`,
+      [inv.id, config.CASHFREE_ENV, inv.amount_due_paise]
+    )
+    if (existingOrders[0]) {
+      const o = existingOrders[0]
+      res.json({
+        orderId: o.order_id,
+        cfOrderId: o.cf_order_id,
+        paymentSessionId: o.payment_session_id,
+        environment: o.environment,
+        amountPaise: o.amount_paise,
+        currency: o.currency,
+        reused: true,
+      })
+      return
+    }
+
+    const profile = await loadUserProfile(ctx.user.id, ctx.user.name)
+    const orderId = `HB-${inv.invoice_number.replace(/[^A-Za-z0-9]/g, "")}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`
+    const idempotencyKey = `cf-${inv.id}-${Math.floor(Date.now() / 60_000)}`
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000)
+
+    const returnUrl = `${config.canonicalAppUrl}/invoices/${encodeURIComponent(inv.id)}?payment_return=1&order_id={order_id}`
+    const notifyUrl = `${config.canonicalAppUrl}/api/webhooks/cashfree`
+
+    let cfOrder
+    try {
+      cfOrder = await createCashfreeOrder({
+        orderId,
+        amountPaise: inv.amount_due_paise,
+        currency: "INR",
+        idempotencyKey,
+        customerId: ctx.user.id,
+        customerName: inv.customer_name || ctx.user.name,
+        customerEmail: inv.customer_email || ctx.user.email,
+        customerPhone: profile.phoneNumber,
+        returnUrl,
+        notifyUrl,
+        orderNote: `HypeBite ${inv.invoice_number}`,
+        orderExpiryIso: expiresAt.toISOString(),
+      })
+    } catch (err) {
+      res.status(502).json({
+        error: "Could not start Cashfree checkout right now. Please try again.",
+        code: "PROVIDER_ERROR",
+      })
+      console.error("[cashfree] create order failed:", req.requestId, (err as Error).message)
+      return
+    }
+
+    if (!cfOrder.payment_session_id) {
+      res.status(502).json({ error: "Payment session unavailable.", code: "PROVIDER_ERROR" })
+      return
+    }
+
+    await pool.query(
+      `INSERT INTO "payment_orders" (
+         "id", "invoice_id", "user_id", "provider", "environment", "order_id",
+         "cf_order_id", "payment_session_id", "amount_paise", "currency",
+         "status", "idempotency_key", "expires_at"
+       ) VALUES ($1,$2,$3,'cashfree',$4,$5,$6,$7,$8,'INR','active',$9,$10)`,
+      [
+        generateId(),
+        inv.id,
+        ctx.user.id,
+        config.CASHFREE_ENV,
+        cfOrder.order_id,
+        cfOrder.cf_order_id != null ? String(cfOrder.cf_order_id) : null,
+        cfOrder.payment_session_id,
+        inv.amount_due_paise,
+        idempotencyKey,
+        expiresAt,
+      ]
+    )
+
+    await recordAuditLog({
+      userId: ctx.user.id,
+      eventType: "billing.payment_order_created",
+      requestId: req.requestId,
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+      metadata: {
+        invoiceId: inv.id,
+        orderId: cfOrder.order_id,
+        environment: config.CASHFREE_ENV,
+        amountPaise: inv.amount_due_paise,
+      },
+    })
+
+    res.status(201).json({
+      orderId: cfOrder.order_id,
+      cfOrderId: cfOrder.cf_order_id != null ? String(cfOrder.cf_order_id) : null,
+      paymentSessionId: cfOrder.payment_session_id,
+      environment: config.CASHFREE_ENV,
+      amountPaise: inv.amount_due_paise,
+      currency: "INR",
+      reused: false,
+    })
+  }
+)
+
+// POST /api/invoices/:invoiceId/payments/reconcile — server-side Cashfree status check (never trusts return URL!)
+paymentsRouter.post(
+  "/invoices/:invoiceId/payments/reconcile",
+  reconcileLimiter,
+  requireAuth,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    const lookup = String(req.params.invoiceId ?? "").trim()
+    const pool = getPool()
+
+    const { rows: invRows } = await pool.query<InvoiceRow>(
+      `SELECT * FROM "invoices"
+       WHERE "user_id" = $1 AND ("id" = $2 OR upper("invoice_number") = upper($2))
+       LIMIT 1`,
+      [ctx.user.id, lookup]
+    )
+    const inv = invRows[0]
+    if (!inv) {
+      res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+      return
+    }
+
+    if (inv.status === "paid") {
+      res.json({ invoiceStatus: "paid", paymentStatus: "success", canRetry: false })
+      return
+    }
+
+    const { rows: orders } = await pool.query<PaymentOrderRow>(
+      `SELECT * FROM "payment_orders" WHERE "invoice_id" = $1 ORDER BY "created_at" DESC LIMIT 1`,
+      [inv.id]
+    )
+    const latestOrder = orders[0]
+    if (!latestOrder || !isCashfreeActive()) {
+      res.json({
+        invoiceStatus: inv.status,
+        paymentStatus: latestOrder?.status ?? "none",
+        canRetry: inv.status === "awaiting_payment" && isCashfreeActive(),
+      })
+      return
+    }
+
+    try {
+      const cfPayments = await fetchCashfreeOrderPayments(latestOrder.order_id)
+      let latestPaymentStatus = "pending"
+      for (const p of cfPayments) {
+        if (!p.cf_payment_id || !p.payment_status) continue
+        const result = await applyVerifiedCashfreePayment({
+          orderId: latestOrder.order_id,
+          providerPaymentId: String(p.cf_payment_id),
+          paymentStatus: p.payment_status,
+          paymentAmount: p.payment_amount,
+          paymentCurrency: p.payment_currency,
+          paymentGroup: p.payment_group,
+          paymentTime: p.payment_time,
+          paymentMessage: p.payment_message,
+        })
+        if (result.outcome === "paid") {
+          latestPaymentStatus = "success"
+          break
+        }
+        if (result.outcome === "failed" || result.outcome === "user_dropped") {
+          latestPaymentStatus = result.outcome
+        }
+      }
+
+      const { rows: refreshed } = await pool.query<{ status: string }>(
+        `SELECT "status" FROM "invoices" WHERE "id" = $1 LIMIT 1`,
+        [inv.id]
+      )
+      const finalInvStatus = refreshed[0]?.status ?? inv.status
+      res.json({
+        invoiceStatus: finalInvStatus,
+        paymentStatus: finalInvStatus === "paid" ? "success" : latestPaymentStatus,
+        canRetry: finalInvStatus === "awaiting_payment",
+      })
+    } catch {
+      res.json({
+        invoiceStatus: inv.status,
+        paymentStatus: "pending",
+        canRetry: inv.status === "awaiting_payment",
+      })
+    }
+  }
+)
+
+/**
+ * POST /api/webhooks/cashfree — mounted BEFORE global express.json() with express.raw().
+ */
+export async function cashfreeWebhookHandler(req: Request, res: Response): Promise<void> {
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from("")
+  const timestamp = typeof req.headers["x-webhook-timestamp"] === "string" ? req.headers["x-webhook-timestamp"] : undefined
+  const signature = typeof req.headers["x-webhook-signature"] === "string" ? req.headers["x-webhook-signature"] : undefined
+
+  const check = verifyCashfreeWebhookSignature({
+    rawBody,
+    timestamp,
+    signature,
+    secret: config.CASHFREE_CLIENT_SECRET,
+  })
+
+  if (!check.valid) {
+    res.status(401).json({ error: "Invalid webhook signature.", code: "INVALID_SIGNATURE" })
+    return
+  }
+
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>
+  } catch {
+    res.status(400).json({ error: "Invalid JSON payload." })
+    return
+  }
+
+  const eventType = String(parsed.type ?? "UNKNOWN")
+  const data = (parsed.data ?? {}) as Record<string, unknown>
+  const orderObj = (data.order ?? {}) as Record<string, unknown>
+  const payObj = (data.payment ?? {}) as Record<string, unknown>
+  const orderId = String(orderObj.order_id ?? "")
+  const cfPaymentId = payObj.cf_payment_id != null ? String(payObj.cf_payment_id) : ""
+  const paymentStatus = String(payObj.payment_status ?? "")
+
+  const dedupKey = cfPaymentId
+    ? `cashfree:${eventType}:${cfPaymentId}`
+    : `cashfree:${eventType}:${crypto.createHash("sha256").update(rawBody).digest("hex")}`
+
+  const pool = getPool()
+  const { rows: insertedEvent } = await pool.query<{ id: string }>(
+    `INSERT INTO "webhook_events" ("id", "provider", "dedup_key", "event_type", "signature_valid", "outcome")
+     VALUES ($1, 'cashfree', $2, $3, true, 'received')
+     ON CONFLICT ("dedup_key") DO NOTHING
+     RETURNING "id"`,
+    [generateId(), dedupKey, eventType]
+  )
+
+  if (insertedEvent.length === 0) {
+    res.status(200).json({ ok: true, duplicate: true })
+    return
+  }
+  const eventRowId = insertedEvent[0].id
+
+  try {
+    if (!orderId || !cfPaymentId || !paymentStatus) {
+      await pool.query(
+        `UPDATE "webhook_events" SET "outcome" = 'ignored_missing_fields', "processed_at" = now() WHERE "id" = $1`,
+        [eventRowId]
+      )
+      res.status(200).json({ ok: true, outcome: "ignored_missing_fields" })
+      return
+    }
+
+    const result = await applyVerifiedCashfreePayment({
+      orderId,
+      providerPaymentId: cfPaymentId,
+      paymentStatus,
+      paymentAmount: payObj.payment_amount ?? orderObj.order_amount,
+      paymentCurrency: String(payObj.payment_currency ?? orderObj.order_currency ?? ""),
+      paymentGroup: typeof payObj.payment_group === "string" ? payObj.payment_group : undefined,
+      paymentTime: typeof payObj.payment_time === "string" ? payObj.payment_time : undefined,
+      paymentMessage: typeof payObj.payment_message === "string" ? payObj.payment_message : undefined,
+    })
+
+    await pool.query(
+      `UPDATE "webhook_events" SET "outcome" = $2, "processed_at" = now() WHERE "id" = $1`,
+      [eventRowId, result.outcome]
+    )
+
+    if (result.outcome === "paid" || result.outcome === "flagged_duplicate_paid" || result.outcome === "amount_mismatch") {
+      await recordAuditLog({
+        userId: null,
+        eventType:
+          result.outcome === "paid"
+            ? "billing.invoice_paid"
+            : result.outcome === "flagged_duplicate_paid"
+              ? "billing.duplicate_payment_flagged"
+              : "billing.payment_amount_mismatch",
+        requestId: req.requestId,
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: { invoiceId: result.invoiceId, orderId, cfPaymentId, outcome: result.outcome },
+      })
+    }
+
+    res.status(200).json({ ok: true, outcome: result.outcome })
+  } catch (err) {
+    await pool.query(
+      `UPDATE "webhook_events" SET "outcome" = 'error', "error_message" = $2, "processed_at" = now() WHERE "id" = $1`,
+      [eventRowId, (err as Error).message.slice(0, 300)]
+    )
+    res.status(500).json({ error: "Webhook processing failed." })
+  }
+}
