@@ -1,11 +1,21 @@
-<div align="center">
+# HypeBite Hosting — Login Page
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Focused login page for **HypeBite Hosting** built around the frosted-glass **Split Field** component by **@renderloop**.
 
-  <h1>Built with AI Studio</h2>
+## Attribution
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- Original component: **Split Field** by `@renderloop` (<https://21st.dev/@renderloop/components/split-field>)
+- File: `src/components/ui/split-field.tsx`
+- License: Apache-2.0
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Files
 
-</div>
+```text
+components.json                   # shadcn alias configuration
+src/App.tsx                       # Login page over blurred backdrop
+src/components/brand.tsx          # HypeBite wordmark and Discord icon
+src/components/dashboard-preview.tsx # Static blurred background preview
+src/components/ui/split-field.tsx # Split Field component (@renderloop)
+```
+
+Connect your backend directly to `onPassword`, `onCode`, `onForgot`, `onResend`, and the Discord button handler in `src/App.tsx`.

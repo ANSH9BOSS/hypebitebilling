@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-discord: var(--discord);
+  --color-discord-foreground: var(--discord-foreground);
+  --color-surface-subtle: var(--surface-subtle);
+}
+
+:root {
+  color-scheme: dark;
+  /* Warm charcoal neutrals (<5% saturation) */
+  --background: #121210;
+  --foreground: #f4f2ed;
+  --card: #191816;
+  --card-foreground: #f4f2ed;
+  --popover: #201e1b;
+  --popover-foreground: #f4f2ed;
+  /* Warm amber accent (10% budget) */
+  --primary: #f59e0b;
+  --primary-foreground: #14110b;
+  --secondary: #262420;
+  --secondary-foreground: #ebe8e1;
+  --muted: #211f1c;
+  --muted-foreground: #a49f95;
+  --accent: #2c2924;
+  --accent-foreground: #f4f2ed;
+  --destructive: #ef6a5e;
+  --destructive-foreground: #1a0b09;
+  --border: #2e2b26;
+  --input: #34302a;
+  --ring: #f59e0b;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --discord: #5865f2;
+  --discord-foreground: #ffffff;
+  --surface-subtle: #161513;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  /* Optical compensation for light text on dark charcoal surfaces */
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+}
+
+/* Custom thin scrollbars matching charcoal surface */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--background);
+}
+::-webkit-scrollbar-thumb {
+  background: #33302a;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #444038;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
