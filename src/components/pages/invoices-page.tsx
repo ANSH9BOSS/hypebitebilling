@@ -1,0 +1,281 @@
+import { ArrowLeft, ArrowRight, FileText, LogOut, Mail } from "lucide-react"
+import type { AuthUser, InvoiceRecord } from "../../api"
+import { formatINR } from "../../catalog/pricing"
+import { RouteLink } from "../../router"
+import { DiscordIcon } from "../brand"
+import { CopyButton } from "../ui/motion-primitives"
+
+interface InvoicesPageProps {
+  user: AuthUser | null
+  invoices: InvoiceRecord[]
+  selectedInvoiceId?: string | null
+  onSignOut: () => void
+}
+
+function formatDate(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(iso))
+  } catch {
+    return iso
+  }
+}
+
+export function InvoicesPage({
+  user,
+  invoices,
+  selectedInvoiceId,
+  onSignOut,
+}: InvoicesPageProps) {
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6 lg:px-8">
+        <div className="rounded-2xl border border-border bg-card p-10">
+          <FileText className="mx-auto size-8 text-silver/75" aria-hidden="true" />
+          <h1 className="mt-4 text-2xl font-semibold text-foreground">Sign in to view invoices</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your issued invoices, payment statuses, and Discord-linked account details live here.
+          </p>
+          <RouteLink
+            to="/auth?returnTo=/invoices"
+            className="mt-6 inline-flex min-h-11 items-center rounded-xl bg-primary px-6 text-sm font-semibold text-primary-foreground"
+          >
+            Sign in
+          </RouteLink>
+        </div>
+      </div>
+    )
+  }
+
+  // Invoice detail view (`/invoices/:id`)
+  if (selectedInvoiceId) {
+    const invoice = invoices.find((inv) => inv.id === selectedInvoiceId)
+    if (!invoice) {
+      return (
+        <div className="mx-auto max-w-3xl px-4 py-16 text-center sm:px-6 lg:px-8">
+          <h1 className="text-2xl font-semibold text-foreground">Invoice not found</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            This invoice ID could not be found in your current session.
+          </p>
+          <RouteLink
+            to="/invoices"
+            className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-xl border border-border bg-card px-5 text-sm font-medium text-foreground"
+          >
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            <span>Back to invoices</span>
+          </RouteLink>
+        </div>
+      )
+    }
+
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
+        <RouteLink
+          to="/invoices"
+          className="mb-6 inline-flex min-h-9 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ArrowLeft className="size-4" aria-hidden="true" />
+          <span>All invoices</span>
+        </RouteLink>
+
+        <article className="rounded-2xl border border-border bg-card p-6 sm:p-8">
+          <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-warning">
+                {invoice.statusLabel}
+              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <h1 className="font-mono text-2xl font-semibold text-foreground sm:text-3xl tabular-nums">
+                  {invoice.invoiceNumber}
+                </h1>
+                <CopyButton text={invoice.invoiceNumber} label="Copy" />
+              </div>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Issued {formatDate(invoice.createdAt)} · Location: {invoice.location}
+              </p>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-xs text-muted-foreground">Amount due</div>
+              <div className="mt-0.5 font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
+                {formatINR(invoice.amountDuePaise)}
+              </div>
+            </div>
+          </div>
+
+          {invoice.simulated && (
+            <div className="mt-5 rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 text-xs text-warning">
+              Simulated preview invoice saved locally in your browser. Future payment capture and
+              “Server online” provisioning activate once the HypeBite Billing backend is connected.
+            </div>
+          )}
+
+          <div className="mt-6">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/80">
+              Line items
+            </h2>
+            <ul className="mt-3 divide-y divide-border/70 border-y border-border/70">
+              {invoice.lineItems.map((item, idx) => (
+                <li key={idx} className="flex items-start justify-between gap-4 py-3.5 text-sm">
+                  <div>
+                    <p className="font-medium text-foreground">{item.description}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{item.detail}</p>
+                  </div>
+                  <span className="shrink-0 font-mono text-foreground tabular-nums">
+                    {formatINR(item.amountPaise)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="mt-6 grid gap-3 sm:grid-cols-2">
+            {invoice.notifications.map((notif, idx) => (
+              <div
+                key={idx}
+                className="flex items-start gap-2.5 rounded-xl border border-border bg-surface-subtle p-4 text-xs"
+              >
+                {notif.channel === "email" ? (
+                  <Mail className="mt-0.5 size-4 shrink-0 text-silver" aria-hidden="true" />
+                ) : (
+                  <DiscordIcon className="mt-0.5 size-4 shrink-0 text-discord" />
+                )}
+                <div>
+                  <p className="font-medium text-foreground">
+                    {notif.channel === "email" ? "Email receipt" : "Discord DM"} · {notif.target}
+                  </p>
+                  <p className="mt-0.5 text-muted-foreground">{notif.note}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-5 text-xs text-muted-foreground">
+            <div>
+              Billing enquiries:{" "}
+              <a
+                href="mailto:billing@hypebite.host"
+                className="font-mono text-foreground hover:underline"
+              >
+                billing@hypebite.host
+              </a>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <span>Key:</span>
+              <span className="font-mono text-foreground/85">{invoice.idempotencyKey}</span>
+              <CopyButton text={invoice.idempotencyKey} label="" copiedLabel="Copied" className="px-1.5" />
+            </div>
+          </div>
+        </article>
+      </div>
+    )
+  }
+
+  // Dashboard / Invoice list (`/dashboard`, `/invoices`)
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
+      <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/75">
+            Billing
+          </p>
+          <h1 className="mt-1.5 text-3xl font-semibold tracking-[-0.025em] text-foreground">
+            Invoices &amp; Orders
+          </h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            {user.email}
+            {user.discord ? ` · Discord @${user.discord.username}` : ""}
+            {user.role === "staff" ? " · Staff MFA verified" : ""}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <RouteLink
+            to="/minecraft/budget"
+            className="inline-flex min-h-10 items-center whitespace-nowrap rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground"
+          >
+            Order new server
+          </RouteLink>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45"
+          >
+            <LogOut className="size-4" aria-hidden="true" />
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+
+      {invoices.length === 0 ? (
+        <div className="mt-8 rounded-2xl border border-border bg-card p-10 text-center">
+          <FileText className="mx-auto size-8 text-silver/60" aria-hidden="true" />
+          <h2 className="mt-4 text-lg font-semibold text-foreground">No invoices issued yet</h2>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Select any Minecraft, Hourly Lab, Discord Bot, or Game Server plan to generate your
+            first invoice.
+          </p>
+          <RouteLink
+            to="/#categories"
+            className="mt-5 inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground hover:border-silver/45"
+          >
+            <span>Browse hosting plans</span>
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </RouteLink>
+        </div>
+      ) : (
+        <div className="mt-8 overflow-x-auto rounded-2xl border border-border bg-card">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-border bg-surface-subtle text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+                <th className="px-5 py-3.5">Invoice</th>
+                <th className="px-5 py-3.5">Plan</th>
+                <th className="px-5 py-3.5">Location</th>
+                <th className="px-5 py-3.5">Status</th>
+                <th className="px-5 py-3.5 text-right">Amount</th>
+                <th className="px-5 py-3.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/70">
+              {invoices.map((inv) => (
+                <tr key={inv.id} className="hover:bg-accent/30">
+                  <td className="px-5 py-4 font-mono text-xs font-semibold text-foreground tabular-nums">
+                    <div>{inv.invoiceNumber}</div>
+                    <div className="mt-0.5 font-sans text-[11px] font-normal text-muted-foreground">
+                      {formatDate(inv.createdAt)}
+                    </div>
+                  </td>
+                  <td className="px-5 py-4 text-foreground">
+                    {inv.lineItems[0]?.description ?? inv.selection.planName}
+                  </td>
+                  <td className="px-5 py-4 text-muted-foreground">{inv.location}</td>
+                  <td className="px-5 py-4 text-xs font-medium text-warning">
+                    {inv.statusLabel}
+                    {inv.simulated && (
+                      <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                        (Preview)
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-5 py-4 text-right font-mono font-semibold text-foreground tabular-nums">
+                    {formatINR(inv.amountDuePaise)}
+                  </td>
+                  <td className="px-5 py-4 text-right">
+                    <RouteLink
+                      to={`/invoices/${inv.id}`}
+                      className="inline-flex min-h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground hover:border-silver/45"
+                    >
+                      <span>View</span>
+                      <ArrowRight className="size-3.5" aria-hidden="true" />
+                    </RouteLink>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}

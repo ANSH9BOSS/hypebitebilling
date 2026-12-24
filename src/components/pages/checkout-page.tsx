@@ -1,0 +1,625 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  Lock,
+  Mail,
+  RefreshCw,
+} from "lucide-react"
+import { motion } from "motion/react"
+import * as React from "react"
+import {
+  storefrontApi,
+  type AuthUser,
+  type HostingLocation,
+  type InvoiceRecord,
+  type OrderSelection,
+  type QuoteResponse,
+} from "../../api"
+import { HOSTING_LOCATIONS } from "../../catalog/data"
+import { formatINR, getCycleLabel, getCycleSuffix } from "../../catalog/pricing"
+import { RouteLink } from "../../router"
+import { DiscordIcon } from "../brand"
+import { CopyButton } from "../ui/motion-primitives"
+import { OrbitalTabs } from "../ui/orbital-tabs"
+
+interface CheckoutPageProps {
+  order: OrderSelection | null
+  user: AuthUser | null
+  onRequireAuth: () => void
+  onInvoiceCreated: (invoice: InvoiceRecord) => void
+  onClearOrder: () => void
+}
+
+function describeSelection(order: OrderSelection): {
+  category: string
+  title: string
+  specs: string
+  cycleNote: string
+} {
+  if (order.kind === "minecraft") {
+    return {
+      category: `Minecraft ${order.tier[0].toUpperCase()}${order.tier.slice(1)}`,
+      title: order.planName,
+      specs: `${order.ramGb} GB RAM`,
+      cycleNote: `${getCycleLabel(order.cycle)} billing`,
+    }
+  }
+  if (order.kind === "hourly-lab") {
+    return {
+      category: `Hourly Testing Lab · ${order.tier[0].toUpperCase()}${order.tier.slice(1)}`,
+      title: order.planName,
+      specs: `${order.ramGb} GB × ${order.hours} ${order.hours === 1 ? "hour" : "hours"} (${formatINR(order.hourlyRatePerGbPaise)}/GB/hr)`,
+      cycleNote: "One-time hourly session",
+    }
+  }
+  if (order.kind === "discord-bot") {
+    return {
+      category: "Discord Bot Hosting",
+      title: order.planName,
+      specs: `${order.ramLabel} · ${order.cpuLabel} · ${order.storageLabel}`,
+      cycleNote: `${getCycleLabel(order.cycle)} billing`,
+    }
+  }
+  return {
+    category: order.gameName,
+    title: order.planName,
+    specs: `${order.ramGb} GB RAM · ${order.cpuPercent}% CPU · ${order.storageGb} GB NVMe`,
+    cycleNote: `${getCycleLabel(order.cycle)} billing`,
+  }
+}
+
+function createIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `hb_${crypto.randomUUID()}`
+  }
+  return `hb_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+export function CheckoutPage({
+  order,
+  user,
+  onRequireAuth,
+  onInvoiceCreated,
+}: CheckoutPageProps) {
+  const [location, setLocation] = React.useState<HostingLocation>("Mumbai")
+  const [quote, setQuote] = React.useState<QuoteResponse | null>(null)
+  const [quoteLoading, setQuoteLoading] = React.useState(false)
+  const [quoteError, setQuoteError] = React.useState<string | null>(null)
+  const [priceConfirmed, setPriceConfirmed] = React.useState(true)
+
+  const [submitting, setSubmitting] = React.useState(false)
+  const [submitError, setSubmitError] = React.useState<string | null>(null)
+  const [receipt, setReceipt] = React.useState<InvoiceRecord | null>(null)
+  const [reusedIdempotency, setReusedIdempotency] = React.useState(false)
+
+  // Stable idempotency key for the active order attempt (regenerated only when order changes)
+  const idempotencyKeyRef = React.useRef<string>(createIdempotencyKey())
+  const submitLockRef = React.useRef(false)
+
+  React.useEffect(() => {
+    idempotencyKeyRef.current = createIdempotencyKey()
+    setReceipt(null)
+    setSubmitError(null)
+    setReusedIdempotency(false)
+  }, [order?.planId, order?.kind, location])
+
+  const loadQuote = React.useCallback(async () => {
+    if (!order) return
+    setQuoteLoading(true)
+    setQuoteError(null)
+    setSubmitError(null)
+    try {
+      const next = await storefrontApi.getQuote({
+        selection: order,
+        location,
+        expectedTotalPaise: order.unitPricePaise,
+      })
+      setQuote(next)
+      setPriceConfirmed(!next.priceChanged)
+    } catch (err) {
+      setQuote(null)
+      setQuoteError(err instanceof Error ? err.message : "Could not load quote.")
+    } finally {
+      setQuoteLoading(false)
+    }
+  }, [order, location])
+
+  React.useEffect(() => {
+    if (order && !receipt) {
+      void loadQuote()
+    }
+  }, [loadQuote, order, receipt])
+
+  const handleSubmit = async () => {
+    if (!order || !quote || quote.unavailable || submitLockRef.current) return
+    if (quote.priceChanged && !priceConfirmed) {
+      setSubmitError("Confirm the updated quote total before issuing your invoice.")
+      return
+    }
+    if (!user) {
+      onRequireAuth()
+      return
+    }
+
+    submitLockRef.current = true
+    setSubmitting(true)
+    setSubmitError(null)
+    try {
+      const res = await storefrontApi.createInvoice({
+        quoteId: quote.quoteId,
+        quoteVersion: quote.quoteVersion,
+        idempotencyKey: idempotencyKeyRef.current,
+        selection: order,
+        location,
+        confirmedTotalPaise: quote.totalPaise,
+      })
+      setReceipt(res.invoice)
+      setReusedIdempotency(Boolean(res.reusedFromIdempotency))
+      onInvoiceCreated(res.invoice)
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Invoice creation failed.")
+    } finally {
+      submitLockRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  if (!order && !receipt) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-16 text-center sm:px-6 lg:px-8">
+        <div className="rounded-2xl border border-border bg-card p-10">
+          <FileText className="mx-auto size-8 text-silver/70" aria-hidden="true" />
+          <h1 className="mt-4 text-2xl font-semibold text-foreground">No plan selected</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Choose a Minecraft, Hourly Lab, Discord Bot, or Game Server plan to review your quote
+            and generate an invoice.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <RouteLink
+              to="/minecraft/budget"
+              className="inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+            >
+              Browse Minecraft plans
+            </RouteLink>
+            <RouteLink
+              to="/games"
+              className="inline-flex min-h-11 items-center rounded-xl border border-border bg-background px-5 text-sm font-medium text-foreground"
+            >
+              Browse Game servers
+            </RouteLink>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // Calm receipt view marked "Awaiting payment" (reserves "Server online" for future confirmed provisioning)
+  if (receipt) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          className="rounded-2xl border border-border bg-card p-6 sm:p-8"
+        >
+          <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-warning">
+                <CheckCircle2 className="size-4" aria-hidden="true" />
+                <span>Awaiting payment</span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <h1 className="font-mono text-2xl font-semibold text-foreground sm:text-3xl tabular-nums">
+                  {receipt.invoiceNumber}
+                </h1>
+                <CopyButton text={receipt.invoiceNumber} label="Copy" />
+              </div>
+              <p className="mt-1.5 text-sm text-foreground/90">
+                Invoice created. You can find it under Billing.
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Location: {receipt.location} · Issued to {receipt.customerEmail}
+              </p>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-xs text-muted-foreground">Amount due</div>
+              <div className="mt-0.5 font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
+                {formatINR(receipt.amountDuePaise)}
+              </div>
+            </div>
+          </div>
+
+          {receipt.simulated && (
+            <div className="mt-5 rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 text-xs text-warning">
+              Demo receipt (preview mode): saved locally in your browser. No real charge or live
+              server provisioning has been initiated.
+            </div>
+          )}
+
+          {reusedIdempotency && (
+            <div className="mt-4 rounded-xl border border-border bg-surface-subtle px-4 py-3 text-xs text-muted-foreground">
+              Returned your existing invoice for this submission idempotency key to prevent a
+              duplicate invoice.
+            </div>
+          )}
+
+          <div className="mt-6">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/80">
+              Line items
+            </h2>
+            <ul className="mt-3 divide-y divide-border/70 border-y border-border/70">
+              {receipt.lineItems.map((item, idx) => (
+                <li key={idx} className="flex items-start justify-between gap-4 py-3.5 text-sm">
+                  <div>
+                    <p className="font-medium text-foreground">{item.description}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{item.detail}</p>
+                  </div>
+                  <span className="shrink-0 font-mono font-medium text-foreground tabular-nums">
+                    {formatINR(item.amountPaise)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Notification delivery notes */}
+          <div className="mt-6 space-y-2.5">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/80">
+              Receipt notifications
+            </h2>
+            {receipt.notifications.map((notif, idx) => (
+              <div
+                key={idx}
+                className="flex items-start gap-3 rounded-xl border border-border bg-surface-subtle px-4 py-3 text-xs"
+              >
+                {notif.channel === "email" ? (
+                  <Mail className="mt-0.5 size-4 shrink-0 text-silver" aria-hidden="true" />
+                ) : (
+                  <DiscordIcon
+                    className={`mt-0.5 size-4 shrink-0 ${
+                      notif.status === "preview_blocked" ? "text-warning" : "text-discord"
+                    }`}
+                  />
+                )}
+                <div>
+                  <p className="font-medium text-foreground">
+                    {notif.channel === "email" ? "Invoice Issued Email" : "Invoice Issued Discord DM"}
+                    {" · "}
+                    <span
+                      className={
+                        notif.status === "preview_blocked" ? "text-warning" : "text-muted-foreground"
+                      }
+                    >
+                      {notif.target}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-muted-foreground">{notif.note}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-8 flex flex-wrap items-center gap-3">
+            <RouteLink
+              to={`/invoices/${receipt.id}`}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+            >
+              <span>Open invoice detail</span>
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </RouteLink>
+            <RouteLink
+              to="/invoices"
+              className="inline-flex min-h-11 items-center rounded-xl border border-border bg-background px-5 text-sm font-medium text-foreground hover:border-silver/45"
+            >
+              View all invoices
+            </RouteLink>
+          </div>
+        </motion.section>
+      </div>
+    )
+  }
+
+  const info = describeSelection(order!)
+  const authReady = Boolean(user && user.emailVerified && user.discord)
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-10 pb-28 sm:px-6 lg:px-8 lg:pb-16">
+      <RouteLink
+        to={order!.sourceRoute}
+        className="mb-6 inline-flex min-h-9 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ArrowLeft className="size-4" aria-hidden="true" />
+        <span>Back to plan selection</span>
+      </RouteLink>
+
+      <div className="grid gap-8 lg:grid-cols-12">
+        {/* Left: calm configuration & review */}
+        <div className="space-y-6 lg:col-span-7">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-silver/75">
+              Checkout Review
+            </p>
+            <h1 className="mt-1.5 text-3xl font-semibold tracking-[-0.025em] text-foreground">
+              Confirm order &amp; issue invoice
+            </h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Review your server location and authoritative quote below. Issuing an invoice creates
+              an order receipt marked “Awaiting payment.”
+            </p>
+          </div>
+
+          {/* Shared-element selected plan card */}
+          <motion.div
+            layoutId={`plan-card-${order!.planId}`}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+            className="rounded-2xl border border-silver/30 bg-card p-6"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-foreground">
+                  {info.category}
+                </p>
+                <h2 className="mt-1 text-2xl font-semibold tracking-[-0.02em] text-foreground">
+                  {info.title}
+                </h2>
+                <p className="mt-1.5 text-sm text-silver/85">{info.specs}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{info.cycleNote}</p>
+              </div>
+              <div className="text-left sm:text-right">
+                <div className="text-xs text-muted-foreground">Catalog rate</div>
+                <div className="mt-0.5 font-[family-name:var(--font-display)] text-2xl font-semibold text-foreground tabular-nums">
+                  {formatINR(order!.unitPricePaise)}
+                  {order!.kind !== "hourly-lab" && (
+                    <span className="text-xs font-normal text-muted-foreground">
+                      {getCycleSuffix(order!.cycle)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </motion.div>
+
+          {/* Preferred data center location */}
+          <section className="rounded-2xl border border-border bg-card p-6">
+            <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-silver/80">
+              Preferred location
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Node availability is checked live when fetching your quote.
+            </p>
+            <div className="mt-4">
+              <OrbitalTabs
+                ariaLabel="Preferred hosting location"
+                layoutId="checkout-location-ring"
+                size="sm"
+                value={location}
+                onChange={setLocation}
+                options={HOSTING_LOCATIONS.map((loc) => ({ value: loc, label: loc }))}
+              />
+            </div>
+          </section>
+
+          {/* Account readiness */}
+          <section className="rounded-2xl border border-border bg-card p-6">
+            <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-silver/80">
+              Account &amp; notifications
+            </h2>
+            {authReady && user ? (
+              <div className="mt-3 space-y-2 text-sm">
+                <p className="text-foreground">
+                  Signed in as <span className="font-medium">{user.email}</span>
+                </p>
+                <p className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                  <DiscordIcon className="size-4 text-discord" />
+                  <span>Linked Discord: @{user.discord?.username}</span>
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-sm text-muted-foreground">
+                  Sign in with email verification and a linked Discord account to issue an
+                  invoice. Your selected plan stays preserved.
+                </p>
+                <button
+                  type="button"
+                  onClick={onRequireAuth}
+                  className="inline-flex min-h-10 items-center whitespace-nowrap shrink-0 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground"
+                >
+                  Sign in to continue
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right: Sticky order summary & quote status states */}
+        <aside className="lg:col-span-5">
+          <div className="sticky top-24 rounded-2xl border border-border bg-card p-6">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-silver/80">
+                Order Summary
+              </h2>
+              <button
+                type="button"
+                onClick={() => void loadQuote()}
+                disabled={quoteLoading}
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`size-3.5 ${quoteLoading ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>Refresh quote</span>
+              </button>
+            </div>
+
+            {quoteLoading && (
+              <div className="mt-6 space-y-3" aria-busy="true">
+                <div className="h-4 w-2/3 animate-pulse rounded bg-accent" />
+                <div className="h-4 w-1/2 animate-pulse rounded bg-accent" />
+                <div className="mt-4 h-8 w-1/3 animate-pulse rounded bg-accent" />
+              </div>
+            )}
+
+            {!quoteLoading && quoteError && (
+              <div className="mt-5 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm">
+                <div className="flex items-start gap-2.5 text-destructive">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <span>{quoteError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadQuote()}
+                  className="mt-3 inline-flex min-h-9 items-center rounded-lg border border-destructive/40 px-3.5 text-xs font-medium text-foreground hover:bg-destructive/15"
+                >
+                  Retry quote
+                </button>
+              </div>
+            )}
+
+            {!quoteLoading && quote && (
+              <div className="mt-5 space-y-4">
+                {quote.unavailable && (
+                  <div className="rounded-xl border border-warning/40 bg-warning/10 p-4 text-xs text-warning">
+                    <p className="font-semibold">Plan unavailable at {quote.location}</p>
+                    <p className="mt-1 text-warning/90">{quote.unavailableReason}</p>
+                    {quote.availableLocations.length > 0 && (
+                      <p className="mt-2 text-foreground/90">
+                        Try switching to {quote.availableLocations.join(" or ")}.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {quote.priceChanged && (
+                  <div className="rounded-xl border border-warning/40 bg-warning/10 p-4 text-xs">
+                    <p className="font-semibold text-warning">Updated quote requires confirmation</p>
+                    <p className="mt-1 text-muted-foreground tabular-nums">
+                      Previous total: {formatINR(quote.previousTotalPaise ?? quote.subtotalPaise)} →
+                      Updated total: <strong className="text-foreground">{formatINR(quote.totalPaise)}</strong>
+                    </p>
+                    <label className="mt-3 flex cursor-pointer items-center gap-2 text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={priceConfirmed}
+                        onChange={(e) => setPriceConfirmed(e.target.checked)}
+                        className="size-4 accent-foreground"
+                      />
+                      <span>I confirm the updated total of {formatINR(quote.totalPaise)}.</span>
+                    </label>
+                  </div>
+                )}
+
+                <dl className="space-y-2.5 border-t border-border pt-4 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">Subtotal ({quote.quantityLabel})</dt>
+                    <dd className="font-mono text-foreground tabular-nums">
+                      {formatINR(quote.subtotalPaise)}
+                    </dd>
+                  </div>
+                  {quote.feesPaise !== undefined && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Adjustment / fee</dt>
+                      <dd className="font-mono text-foreground tabular-nums">
+                        {formatINR(quote.feesPaise)}
+                      </dd>
+                    </div>
+                  )}
+                  {quote.taxesPaise !== undefined && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Taxes</dt>
+                      <dd className="font-mono text-foreground tabular-nums">
+                        {formatINR(quote.taxesPaise)}
+                      </dd>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">Location</dt>
+                    <dd className="text-foreground">{quote.location}</dd>
+                  </div>
+                </dl>
+
+                <div className="flex items-baseline justify-between gap-2 border-t border-border pt-4">
+                  <span className="text-sm font-medium text-muted-foreground">Total due</span>
+                  <span className="font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
+                    {formatINR(quote.totalPaise)}
+                  </span>
+                </div>
+
+                {submitError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
+                  >
+                    {submitError}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleSubmit()}
+                  disabled={
+                    submitting ||
+                    quoteLoading ||
+                    Boolean(quote.unavailable) ||
+                    (Boolean(quote.priceChanged) && !priceConfirmed)
+                  }
+                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                      <span>Issuing invoice...</span>
+                    </>
+                  ) : authReady ? (
+                    <span>Create invoice</span>
+                  ) : (
+                    <span>Sign in &amp; create invoice</span>
+                  )}
+                </button>
+
+                <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Lock className="size-3" aria-hidden="true" />
+                  <span className="font-mono">
+                    Idempotency key protected · {storefrontApi.isPreviewMode ? "Preview mode" : "Live API"}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* Compact mobile sticky bottom summary bar */}
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden">
+        <div className="mx-auto flex max-w-xl items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-xs text-muted-foreground">{info.title}</p>
+            <p className="font-[family-name:var(--font-display)] text-lg font-semibold text-foreground tabular-nums">
+              {quote ? formatINR(quote.totalPaise) : formatINR(order!.unitPricePaise)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSubmit()}
+            disabled={
+              submitting ||
+              quoteLoading ||
+              !quote ||
+              Boolean(quote.unavailable) ||
+              (Boolean(quote.priceChanged) && !priceConfirmed)
+            }
+            className="inline-flex min-h-11 items-center whitespace-nowrap shrink-0 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground disabled:opacity-45"
+          >
+            {submitting ? "Issuing..." : authReady ? "Create invoice" : "Sign in"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

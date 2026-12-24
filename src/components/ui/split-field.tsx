@@ -112,11 +112,6 @@ export interface SplitFieldProps {
   copy?: Partial<typeof defaultCopy>
   /** External busy/disabled guard (e.g. while Discord OAuth is running). */
   disabled?: boolean
-  /** Optional: open directly on the 6-digit MFA code step (e.g. after Discord OAuth for MFA-enabled/staff accounts). */
-  startAtCode?: {
-    email: string
-    codeDescription?: string
-  } | null
   className?: string
 }
 
@@ -209,7 +204,6 @@ export function SplitField({
   glass = false,
   copy: words,
   disabled = false,
-  startAtCode = null,
   className = "",
 }: SplitFieldProps) {
   const copy = { ...defaultCopy, ...words }
@@ -217,9 +211,8 @@ export function SplitField({
   const reduced = useReducedMotion() ?? false
   const id = React.useId()
 
-  const initialPhase: Phase = startAtCode ? "code" : "idle"
-  const [phase, setPhaseState] = React.useState<Phase>(initialPhase)
-  const phaseRef = React.useRef<Phase>(initialPhase)
+  const [phase, setPhaseState] = React.useState<Phase>("idle")
+  const phaseRef = React.useRef<Phase>("idle")
   const inFlightRef = React.useRef(false)
   const now = (): Phase => phaseRef.current
   const setPhase = (next: Phase) => {
@@ -227,7 +220,7 @@ export function SplitField({
     setPhaseState(next)
   }
 
-  const [email, setEmail] = React.useState(startAtCode?.email ?? defaultEmail)
+  const [email, setEmail] = React.useState(defaultEmail)
   const [password, setPassword] = React.useState("")
   const [showPlainPassword, setShowPlainPassword] = React.useState(false)
   const [code, setCodeState] = React.useState("")
@@ -236,7 +229,7 @@ export function SplitField({
     codeRef.current = next
     setCodeState(next)
   }
-  const [dynamicCodeDesc, setDynamicCodeDesc] = React.useState<string | null>(startAtCode?.codeDescription ?? null)
+  const [dynamicCodeDesc, setDynamicCodeDesc] = React.useState<string | null>(null)
   const [peek, setPeek] = React.useState(-1)
   const [message, setMessage] = React.useState("")
   const [focused, setFocused] = React.useState<"password" | "code" | null>(null)
