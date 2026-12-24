@@ -1,12 +1,15 @@
-import { ArrowLeft, ArrowRight, FileText, Loader2, LogOut, Mail, ShieldCheck } from "lucide-react"
+import { ArrowLeft, ArrowRight, FileText, Loader2, Mail, Printer } from "lucide-react"
 import * as React from "react"
 import { storefrontApi, type AuthUser, type InvoiceRecord } from "../../api"
 import { formatINR } from "../../catalog/pricing"
 import { RouteLink } from "../../router"
 import { DiscordIcon } from "../brand"
+import { DashboardShell } from "../dashboard/dashboard-shell"
 import { CopyButton } from "../ui/motion-primitives"
 
 interface InvoicesPageProps {
+  pathname?: string
+  queryParams?: URLSearchParams
   user: AuthUser | null
   invoices: InvoiceRecord[]
   selectedInvoiceId?: string | null
@@ -25,6 +28,8 @@ function formatDate(iso: string): string {
 }
 
 export function InvoicesPage({
+  pathname = "/invoices",
+  queryParams,
   user,
   invoices,
   selectedInvoiceId,
@@ -113,16 +118,32 @@ export function InvoicesPage({
     }
 
     return (
-      <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
+      <DashboardShell
+        pathname={pathname}
+        user={user}
+        title={invoice.invoiceNumber}
+        subtitle={`Issued ${formatDate(invoice.createdAt)} · ${invoice.location}`}
+        onSignOut={onSignOut}
+        actions={
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45 print:hidden"
+          >
+            <Printer className="size-4" aria-hidden="true" />
+            <span>Print invoice</span>
+          </button>
+        }
+      >
         <RouteLink
           to="/invoices"
-          className="mb-6 inline-flex min-h-9 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className="mb-5 inline-flex min-h-9 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground print:hidden"
         >
           <ArrowLeft className="size-4" aria-hidden="true" />
           <span>All invoices</span>
         </RouteLink>
 
-        <article className="rounded-2xl border border-border bg-card p-6 sm:p-8">
+        <article className="rounded-2xl border border-border bg-card p-6 sm:p-8 print:border-0 print:bg-white print:text-black print:p-0">
           <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-warning">
@@ -239,66 +260,62 @@ export function InvoicesPage({
             </div>
           </div>
         </article>
-      </div>
+      </DashboardShell>
     )
   }
 
-  // Dashboard / Invoice list (`/dashboard`, `/invoices`)
-  return (
-    <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/75">
-            Billing
-          </p>
-          <h1 className="mt-1.5 text-3xl font-semibold tracking-[-0.025em] text-foreground">
-            Invoices &amp; Orders
-          </h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            {user.email}
-            {user.discord ? ` · Discord @${user.discord.username}` : ""}
-            {user.role === "staff" ? " · Staff MFA verified" : ""}
-          </p>
-        </div>
+  const activeStatus = (queryParams?.get("status") ?? "all").toLowerCase()
+  const filteredInvoices = invoices.filter((inv) => {
+    if (activeStatus === "all") return true
+    if (activeStatus === "unpaid" || activeStatus === "awaiting_payment") {
+      return inv.status === "awaiting_payment"
+    }
+    if (activeStatus === "overdue") {
+      const due = (inv as InvoiceRecord & { dueAt?: string }).dueAt
+      return inv.status === "awaiting_payment" && Boolean(due) && new Date(due!).getTime() < Date.now()
+    }
+    return inv.status === activeStatus
+  })
 
-        <div className="flex flex-wrap items-center gap-2.5">
+  // Invoice list (`/invoices`)
+  return (
+    <DashboardShell
+      pathname={pathname}
+      user={user}
+      title="Invoices"
+      subtitle="Issued INR invoices, billing snapshots, and payment status."
+      onSignOut={onSignOut}
+    >
+      <div className="mb-5 flex flex-wrap gap-2">
+        {[
+          { key: "all", label: "All" },
+          { key: "unpaid", label: "Unpaid" },
+          { key: "overdue", label: "Overdue" },
+          { key: "paid", label: "Paid" },
+          { key: "cancelled", label: "Cancelled" },
+        ].map((f) => (
           <RouteLink
-            to="/profile"
-            className="inline-flex min-h-10 items-center whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45"
+            key={f.key}
+            to={f.key === "all" ? "/invoices" : `/invoices?status=${f.key}`}
+            className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium transition-colors ${
+              activeStatus === f.key
+                ? "border-silver/50 bg-accent text-foreground"
+                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            }`}
           >
-            Profile
+            {f.label}
           </RouteLink>
-          <RouteLink
-            to="/account/security"
-            className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45"
-          >
-            <ShieldCheck className="size-4" aria-hidden="true" />
-            <span>Security</span>
-          </RouteLink>
-          <RouteLink
-            to="/minecraft/budget"
-            className="inline-flex min-h-10 items-center whitespace-nowrap rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground"
-          >
-            Order new server
-          </RouteLink>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45"
-          >
-            <LogOut className="size-4" aria-hidden="true" />
-            <span>Sign out</span>
-          </button>
-        </div>
+        ))}
       </div>
 
-      {invoices.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-border bg-card p-10 text-center">
+      {filteredInvoices.length === 0 ? (
+        <div className="rounded-2xl border border-border bg-card p-10 text-center">
           <FileText className="mx-auto size-8 text-silver/60" aria-hidden="true" />
-          <h2 className="mt-4 text-lg font-semibold text-foreground">No invoices issued yet</h2>
+          <h2 className="mt-4 text-lg font-semibold text-foreground">
+            {invoices.length === 0 ? "No invoices issued yet" : "No invoices match this filter"}
+          </h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Select any Minecraft, Hourly Lab, Discord Bot, or Game Server plan to generate your
-            first invoice.
+            Select any Minecraft, Hourly Lab, Discord Bot, or Game Server plan to generate an invoice.
           </p>
           <RouteLink
             to="/#categories"
@@ -309,7 +326,7 @@ export function InvoicesPage({
           </RouteLink>
         </div>
       ) : (
-        <div className="mt-8 overflow-x-auto rounded-2xl border border-border bg-card">
+        <div className="overflow-x-auto rounded-2xl border border-border bg-card">
           <table className="w-full min-w-[640px] text-left text-sm">
             <thead>
               <tr className="border-b border-border bg-surface-subtle text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">
@@ -322,7 +339,7 @@ export function InvoicesPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-border/70">
-              {invoices.map((inv) => (
+              {filteredInvoices.map((inv) => (
                 <tr key={inv.id} className="hover:bg-accent/30">
                   <td className="px-5 py-4 font-mono text-xs font-semibold text-foreground tabular-nums">
                     <div>{inv.invoiceNumber}</div>
@@ -360,6 +377,6 @@ export function InvoicesPage({
           </table>
         </div>
       )}
-    </div>
+    </DashboardShell>
   )
 }

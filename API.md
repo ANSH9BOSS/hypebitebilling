@@ -70,9 +70,23 @@ Avatar upload is **not** exposed in Profile Settings; avatars are synced read-on
 | `POST` | `/api/invoices` | Onboarding Complete | Requires verified email + linked Discord (+ MFA for staff). Strict schema: `{ quoteId, idempotencyKey? }` + `Idempotency-Key` header. Locks quote row (`FOR UPDATE`), checks ownership, expiry (`410`), and live catalog price (`409 QUOTE_CHANGED`). Atomically inserts **one** unpaid invoice (`status: "awaiting_payment"`, immutable `billing_snapshot_json`) and outbox notifications (`billing.invoice_created` email + Discord DM). No browser endpoint exists to mark an invoice paid or a server online. Legacy alias: `POST /api/storefront/invoices`. |
 | `GET` | `/api/invoices` | Session | Paginated (`page`, `limit` max `50`) invoices scoped to `req.authCtx.user.id`. Legacy alias: `GET /api/storefront/invoices`. |
 | `GET` | `/api/invoices/:invoiceId` | Session | Single invoice (UUID or `HB-XXXX`) scoped to owner (`404` otherwise). Legacy alias: `GET /api/storefront/invoices/:id`. |
-| `GET` | `/api/services` | Session | Paginated service records scoped to current user (returns `{ items: [], page, limit, total: 0 }` when none exist). |
+| `GET` | `/api/services` | Session | Paginated service records scoped to current user (supports `?status=`). Returns `renewal_at`, `panel_url`, `specs_json`, `billing_cycle`. |
 | `GET` | `/api/services/:serviceId` | Session | Single service scoped to owner (`404` otherwise). |
+| `GET` | `/api/dashboard/overview` | Session | Real DB counts (`services`, `pendingQuotes`, `openTickets`, `unpaidInvoices`), `financials` (`unpaidTotalPaise`, `overdueCount`, `INR`), conditional `actionItems`, recent services/invoices/tickets, and published announcements. |
+| `GET` | `/api/quotes` | Session | Paginated quotes combining customer-issued `customer_quotes` and active `checkout_quotes` estimates (`?status=pending|estimate|ready_for_review|accepted|expired`). |
+| `GET` | `/api/quotes/:quoteId` | Session | Single quote or estimate scoped to current user (`404` otherwise). |
+| `POST` | `/api/quotes/:quoteId/accept` | Onboarding Complete | Atomically locks a `ready_for_review` staff quote (`FOR UPDATE`), checks expiry (`410`), creates one unpaid invoice with snapshotted billing profile, marks quote `accepted`, and queues `billing.invoice_created` email + Discord DM. |
+| `GET` | `/api/tickets` | Session | Paginated support tickets scoped to current user (`?status=open_all|open|awaiting_customer|awaiting_staff|closed`). |
+| `POST` | `/api/tickets` | Onboarding Complete | Rate-limited ticket creation. Verifies optional `linkedServiceId`/`linkedInvoiceId` ownership and queues confirmation email + Discord DM. |
+| `GET` | `/api/tickets/:ticketId` | Session | Ticket detail & messages scoped to owner (`is_internal_note = true` strictly excluded). |
+| `POST` | `/api/tickets/:ticketId/replies` | Session | Rate-limited customer reply; updates status to `awaiting_staff` (reopens closed tickets). |
+| `POST` | `/api/tickets/:ticketId/close` | Session | Closes an owned ticket. |
+| `GET` | `/api/announcements` | Public | Paginated **published** announcements only. |
+| `GET` | `/api/announcements/:slugOrId` | Public | Single published announcement (`404` for drafts). |
 | `GET` | `/api/staff/invoices` | Staff + MFA | Separately authorized (`support`, `admin`, `owner`) and audit-logged paginated invoice list. |
+| `GET/POST` | `/api/staff/quotes` | Staff + MFA | List and issue custom INR quotes (`draft` or `ready_for_review`). |
+| `GET/POST` | `/api/staff/tickets`, `/:id`, `/:id/replies` | Staff + MFA | Staff ticket queue (includes `is_internal_note`), replies with customer email + Discord DM alert, and internal staff-only notes. |
+| `GET/POST/PATCH` | `/api/staff/announcements`, `/:id` | Staff + MFA | Create, edit, publish, and unpublish announcements. |
 
 ## Security Controls
 

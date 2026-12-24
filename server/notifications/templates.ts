@@ -740,6 +740,42 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
       })
     }
 
+    case "support.ticket_created": {
+      const ticketNumber = pickText(payload, ["ticketNumber"]) ?? "Ticket"
+      const ticketSubject = pickText(payload, ["ticketSubject", "title"]) ?? "Support request"
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/dashboard/tickets"))
+      return buildDiscordEmbed({
+        tone: "info",
+        title: `Ticket ${ticketNumber} opened`,
+        description: `We received your request: ${ticketSubject}. Our team will reply in your dashboard.`,
+        fields: [
+          { name: "Ticket", value: ticketNumber, inline: true },
+          { name: "Status", value: "Open", inline: true },
+        ],
+        action: { label: "View ticket", url },
+        footerText: "HypeBite Support",
+        timestamp: time.iso,
+      })
+    }
+
+    case "support.ticket_replied": {
+      const ticketNumber = pickText(payload, ["ticketNumber"]) ?? "Ticket"
+      const ticketSubject = pickText(payload, ["ticketSubject", "title"]) ?? "Support request"
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/dashboard/tickets"))
+      return buildDiscordEmbed({
+        tone: "warning",
+        title: `New reply on ${ticketNumber}`,
+        description: `HypeBite Support replied to "${ticketSubject}". Open the ticket to read and respond.`,
+        fields: [
+          { name: "Ticket", value: ticketNumber, inline: true },
+          { name: "Status", value: "Awaiting your reply", inline: true },
+        ],
+        action: { label: "Read reply", url },
+        footerText: "HypeBite Support",
+        timestamp: time.iso,
+      })
+    }
+
     default: {
       const title = pickText(payload, ["title"]) ?? "HypeBite notification"
       const message =
@@ -1184,6 +1220,50 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
           { label: "Status", value: status },
         ],
         cta: { label: "Open dashboard", url: dashboardUrl },
+      })
+    }
+
+    case "support.ticket_created": {
+      const ticketNumber = pickText(payload, ["ticketNumber"]) ?? "Ticket"
+      const ticketSubject = pickText(payload, ["ticketSubject", "title"]) ?? "Support request"
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/dashboard/tickets"))
+      return renderEmailLayout(`Support ticket ${ticketNumber} opened`, {
+        tone: "info",
+        statusLabel: "Open",
+        preheader: `We received your support request (${ticketNumber}).`,
+        heading: `Ticket ${ticketNumber} opened`,
+        paragraphs: [
+          `We received your support request: "${ticketSubject}".`,
+          "You can track replies and add details anytime from your dashboard.",
+        ],
+        rows: [
+          { label: "Ticket", value: ticketNumber, monospace: true },
+          { label: "Subject", value: ticketSubject },
+          { label: "Status", value: "Open" },
+        ],
+        cta: { label: "View ticket", url },
+      })
+    }
+
+    case "support.ticket_replied": {
+      const ticketNumber = pickText(payload, ["ticketNumber"]) ?? "Ticket"
+      const ticketSubject = pickText(payload, ["ticketSubject", "title"]) ?? "Support request"
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/dashboard/tickets"))
+      return renderEmailLayout(`Reply on ticket ${ticketNumber}: ${ticketSubject}`, {
+        tone: "warning",
+        statusLabel: "Reply posted",
+        preheader: `HypeBite Support replied to ticket ${ticketNumber}.`,
+        heading: `New reply on ${ticketNumber}`,
+        paragraphs: [
+          `HypeBite Support posted a reply to "${ticketSubject}".`,
+          "Open your ticket to read the full response and reply.",
+        ],
+        rows: [
+          { label: "Ticket", value: ticketNumber, monospace: true },
+          { label: "Subject", value: ticketSubject },
+          { label: "Status", value: "Awaiting your reply" },
+        ],
+        cta: { label: "Read reply", url },
       })
     }
 

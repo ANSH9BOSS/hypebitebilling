@@ -15,6 +15,12 @@ import {
   VerifyEmailCard,
 } from "./components/auth/auth-pages"
 import { ProtectedSubView } from "./components/auth/role-views"
+import { AnnouncementsView } from "./components/dashboard/announcements-view"
+import { DashboardOverview } from "./components/dashboard/dashboard-overview"
+import { QuotesView } from "./components/dashboard/quotes-view"
+import { ServicesView } from "./components/dashboard/services-view"
+import { StaffConsoleView } from "./components/dashboard/staff-console-view"
+import { TicketsView } from "./components/dashboard/tickets-view"
 import { apiJson, sanitizeNextPath, type MeResponse, type PendingDiscordPayload } from "./lib/auth-client"
 import { Footer } from "./components/layout/footer"
 import { Navbar } from "./components/layout/navbar"
@@ -315,11 +321,21 @@ export default function App() {
       )
     }
 
-    if (!storefrontApi.isPreviewMode && (pathname === "/staff" || pathname === "/admin")) {
+    if (!storefrontApi.isPreviewMode && pathname === "/staff") {
+      return (
+        <StaffConsoleView
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/admin") {
       return (
         <ProtectedSubView
-          title={pathname === "/staff" ? "Staff overview" : "Admin audit logs"}
-          endpoint={pathname === "/staff" ? "/api/staff/overview" : "/api/admin/audit-logs"}
+          title="Admin audit logs"
+          endpoint="/api/admin/audit-logs"
           onNavigate={(to) => navigate(to)}
         />
       )
@@ -340,9 +356,81 @@ export default function App() {
       )
     }
 
-    if (pathname === "/dashboard" || pathname === "/invoices") {
+    if (pathname === "/dashboard") {
+      return (
+        <DashboardOverview
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/dashboard/services" || pathname.startsWith("/dashboard/services/")) {
+      const id = pathname.startsWith("/dashboard/services/")
+        ? decodeURIComponent(pathname.slice("/dashboard/services/".length))
+        : null
+      return (
+        <ServicesView
+          pathname={pathname}
+          user={user}
+          selectedServiceId={id}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/dashboard/quotes" || pathname.startsWith("/dashboard/quotes/")) {
+      const id = pathname.startsWith("/dashboard/quotes/")
+        ? decodeURIComponent(pathname.slice("/dashboard/quotes/".length))
+        : null
+      return (
+        <QuotesView
+          pathname={pathname}
+          queryParams={searchParams}
+          user={user}
+          selectedQuoteId={id}
+          onNavigate={(to) => navigate(to)}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/dashboard/tickets" || pathname.startsWith("/dashboard/tickets/")) {
+      const id = pathname.startsWith("/dashboard/tickets/")
+        ? decodeURIComponent(pathname.slice("/dashboard/tickets/".length))
+        : null
+      return (
+        <TicketsView
+          pathname={pathname}
+          queryParams={searchParams}
+          user={user}
+          selectedTicketId={id}
+          onNavigate={(to) => navigate(to)}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/dashboard/announcements" || pathname.startsWith("/dashboard/announcements/")) {
+      const slug = pathname.startsWith("/dashboard/announcements/")
+        ? decodeURIComponent(pathname.slice("/dashboard/announcements/".length))
+        : null
+      return (
+        <AnnouncementsView
+          pathname={pathname}
+          user={user}
+          selectedSlug={slug}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/invoices") {
       return (
         <InvoicesPage
+          pathname={pathname}
+          queryParams={searchParams}
           user={user}
           invoices={invoices}
           onSignOut={() => void handleSignOut()}
@@ -354,6 +442,8 @@ export default function App() {
       const id = decodeURIComponent(pathname.slice("/invoices/".length))
       return (
         <InvoicesPage
+          pathname={pathname}
+          queryParams={searchParams}
           user={user}
           invoices={invoices}
           selectedInvoiceId={id}

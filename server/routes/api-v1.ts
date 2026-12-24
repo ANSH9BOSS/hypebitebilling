@@ -834,21 +834,37 @@ apiV1Router.post("/invoices", invoiceLimiter, requireOnboardingComplete, async (
   })
 })
 
-// GET /api/invoices — paginated strictly to current user
+// GET /api/invoices — paginated strictly to current user (supports ?status=unpaid|awaiting_payment|overdue|paid|cancelled|refunded)
 apiV1Router.get("/invoices", requireAuth, async (req, res) => {
   const ctx = req.authCtx!
   const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>, 20, 50)
+  const rawStatus = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : ""
+  let statusClause = ""
+  const params: unknown[] = [ctx.user.id]
+  if (rawStatus === "unpaid" || rawStatus === "awaiting_payment") {
+    statusClause = ` AND "status" = 'awaiting_payment'`
+  } else if (rawStatus === "overdue") {
+    statusClause = ` AND "status" = 'awaiting_payment' AND "due_at" < now()`
+  } else if (["paid", "cancelled", "refunded"].includes(rawStatus)) {
+    params.push(rawStatus)
+    statusClause = ` AND "status" = $${params.length}`
+  }
+
   const [{ rows }, { rows: countRows }] = await Promise.all([
     getPool().query<InvoiceDbRow>(
-      `SELECT * FROM "invoices" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT $2 OFFSET $3`,
-      [ctx.user.id, limit, offset]
+      `SELECT * FROM "invoices" WHERE "user_id" = $1${statusClause} ORDER BY "created_at" DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
     ),
-    getPool().query<{ total: string }>(`SELECT count(*)::text AS total FROM "invoices" WHERE "user_id" = $1`, [
-      ctx.user.id,
-    ]),
+    getPool().query<{ total: string }>(`SELECT count(*)::text AS total FROM "invoices" WHERE "user_id" = $1${statusClause}`, params),
   ])
   res.json({
-    items: rows.map(formatInvoiceOut),
+    items: rows.map((r) => {
+      const out = formatInvoiceOut(r)
+      if (r.status === "awaiting_payment" && new Date(r.due_at).getTime() < Date.now()) {
+        return { ...out, isOverdue: true }
+      }
+      return { ...out, isOverdue: false }
+    }),
     page,
     limit,
     total: Number(countRows[0]?.total ?? 0),
@@ -876,15 +892,22 @@ apiV1Router.get("/invoices/:invoiceId", requireAuth, async (req, res) => {
 apiV1Router.get("/services", requireAuth, async (req, res) => {
   const ctx = req.authCtx!
   const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>, 20, 50)
+  const rawStatus = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : ""
+  const params: unknown[] = [ctx.user.id]
+  let statusClause = ""
+  if (["pending_payment", "provisioning", "active", "suspended", "terminated"].includes(rawStatus)) {
+    params.push(rawStatus)
+    statusClause = ` AND "status" = $${params.length}`
+  }
   const [{ rows }, { rows: countRows }] = await Promise.all([
     getPool().query(
-      `SELECT "id", "invoice_id", "product_kind", "plan_id", "service_name", "location", "status", "created_at", "updated_at"
-       FROM "services" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT $2 OFFSET $3`,
-      [ctx.user.id, limit, offset]
+      `SELECT "id", "invoice_id", "product_kind", "plan_id", "service_name", "location", "status",
+              "billing_cycle", "renewal_at", "panel_url", "specs_json", "configuration_json",
+              "created_at", "updated_at"
+       FROM "services" WHERE "user_id" = $1${statusClause} ORDER BY "created_at" DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
     ),
-    getPool().query<{ total: string }>(`SELECT count(*)::text AS total FROM "services" WHERE "user_id" = $1`, [
-      ctx.user.id,
-    ]),
+    getPool().query<{ total: string }>(`SELECT count(*)::text AS total FROM "services" WHERE "user_id" = $1${statusClause}`, params),
   ])
   res.json({
     items: rows,
@@ -899,7 +922,9 @@ apiV1Router.get("/services/:serviceId", requireAuth, async (req, res) => {
   const ctx = req.authCtx!
   const serviceId = String(req.params.serviceId ?? "").trim()
   const { rows } = await getPool().query(
-    `SELECT "id", "invoice_id", "product_kind", "plan_id", "service_name", "location", "status", "created_at", "updated_at"
+    `SELECT "id", "invoice_id", "product_kind", "plan_id", "service_name", "location", "status",
+            "billing_cycle", "renewal_at", "panel_url", "specs_json", "configuration_json",
+            "created_at", "updated_at"
      FROM "services" WHERE "id" = $1 AND "user_id" = $2 LIMIT 1`,
     [serviceId, ctx.user.id]
   )

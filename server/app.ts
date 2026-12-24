@@ -11,6 +11,7 @@ import { getPool } from "./db/pool.ts"
 import { attachRequestId, csrfOriginGuard, noStoreApiCache, pgRateLimit, redactSensitive } from "./middleware/security.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
+import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
 import { profileRouter } from "./routes/profile.ts"
 import { protectedRouter } from "./routes/protected.ts"
@@ -118,6 +119,7 @@ export function createApp() {
   app.use("/api/account", profileRouter)
   app.use("/api/storefront", storefrontRouter)
   app.use("/api", apiV1Router)
+  app.use("/api", dashboardRouter)
   app.use("/api", protectedRouter)
 
   // Unknown API routes return JSON 404 (never fall through to SPA HTML)
