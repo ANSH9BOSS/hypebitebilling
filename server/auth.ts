@@ -64,15 +64,17 @@ export const auth = betterAuth({
     changeEmail: {
       enabled: true,
       sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+        const parsed = new URL(url, config.canonicalAppUrl)
+        const canonicalUrl = `${config.canonicalAppUrl}${parsed.pathname}${parsed.search}`
         await enqueueNotification({
-          idempotencyKey: `auth:email_change_confirm:${user.id}:${newEmail}:${Date.now()}`,
+          idempotencyKey: `auth:email_change_confirm:${user.id}:${newEmail}:${Math.floor(Date.now() / 60_000)}`,
           domain: "auth",
           eventType: "auth.email_verification",
           channel: "email",
           recipientUserId: user.id,
           recipientAddress: newEmail,
           payload: {
-            url,
+            url: canonicalUrl,
             name: user.name,
             isEmailChange: true,
           },

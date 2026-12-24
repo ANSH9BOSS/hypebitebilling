@@ -9,8 +9,10 @@ import { config } from "../config.ts"
 import { getPool } from "../db/pool.ts"
 import { clearHttpOnlyCookie, PENDING_MFA_COOKIE } from "../lib/discord-oauth.ts"
 import { isStaffRole } from "../lib/roles.ts"
+import { formatAuthMethodLabel, formatSecurityEvent, maskIpAddress, parseDeviceLabel } from "../lib/security-helpers.ts"
 import { getClientIp, getUserAgent, parseCookieHeader, recordAuditLog, sha256Hex } from "../lib/security.ts"
-import { computeOnboardingBlockers, isSessionRecent, requireAuth } from "../middleware/auth.ts"
+import { computeOnboardingBlockers, isSessionRecent, requireAuth, requireRecentAuth } from "../middleware/auth.ts"
+import { parsePagination, pgRateLimit } from "../middleware/security.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
 
 export const accountRouter = Router()
@@ -121,14 +123,13 @@ accountRouter.get("/security", requireAuth, async (req, res) => {
   const { rows: auditLogs } = await getPool().query<{
     id: string
     event_type: string
-    ip_address: string | null
     created_at: Date
   }>(
-    `SELECT "id", "event_type", "ip_address", "created_at"
+    `SELECT "id", "event_type", "created_at"
      FROM "security_audit_logs"
      WHERE "user_id" = $1
      ORDER BY "created_at" DESC
-     LIMIT 15`,
+     LIMIT 10`,
     [ctx.user.id]
   )
 
@@ -146,16 +147,299 @@ accountRouter.get("/security", requireAuth, async (req, res) => {
     recentAuth: isSessionRecent(ctx),
     recentAuthWindowSeconds: config.RECENT_AUTH_WINDOW_SECONDS,
     discord: ctx.discord,
+    inviteUrl: config.discordInviteUrl,
+    discordGuildConfigured: config.discordGuildConfigured,
+    discordOAuthConfigured: config.discordOAuthConfigured,
     sessions: sessions.map((s) => ({
-      ...s,
+      id: s.id,
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+      expiresAt: s.expiresAt,
+      deviceLabel: parseDeviceLabel(s.userAgent),
+      maskedIp: maskIpAddress(s.ipAddress),
+      authMethod: s.authMethod,
+      authMethodLabel: formatAuthMethodLabel(s.authMethod),
+      mfaVerified: s.mfaVerified,
       isCurrent: s.id === ctx.session.id,
     })),
     notifications,
-    auditLogs,
+    auditLogs: auditLogs.map((l) => ({
+      id: l.id,
+      eventType: l.event_type,
+      ...formatSecurityEvent(l.event_type),
+      createdAt: l.created_at,
+    })),
     onboardingComplete: computeOnboardingBlockers(ctx).length === 0,
     onboardingBlockers: computeOnboardingBlockers(ctx),
   })
 })
+
+// GET /api/account/security/history — paginated, sanitized security activity log
+accountRouter.get("/security/history", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>, 12, 50)
+  const [{ rows }, { rows: countRows }] = await Promise.all([
+    getPool().query<{ id: string; event_type: string; created_at: Date }>(
+      `SELECT "id", "event_type", "created_at"
+       FROM "security_audit_logs"
+       WHERE "user_id" = $1
+       ORDER BY "created_at" DESC
+       LIMIT $2 OFFSET $3`,
+      [ctx.user.id, limit, offset]
+    ),
+    getPool().query<{ total: string }>(
+      `SELECT count(*)::text AS total FROM "security_audit_logs" WHERE "user_id" = $1`,
+      [ctx.user.id]
+    ),
+  ])
+  res.json({
+    items: rows.map((l) => ({
+      id: l.id,
+      eventType: l.event_type,
+      ...formatSecurityEvent(l.event_type),
+      createdAt: l.created_at,
+    })),
+    page,
+    limit,
+    total: Number(countRows[0]?.total ?? 0),
+  })
+})
+
+// POST /api/account/password/change — change password (requires current password + recent auth), revokes other sessions
+accountRouter.post(
+  "/password/change",
+  pgRateLimit({ name: "password_change", windowSeconds: 60, max: 6 }),
+  requireAuth,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    const parsed = z
+      .object({
+        currentPassword: z.string().min(1).max(200),
+        newPassword: z.string().min(8, "New password must be at least 8 characters.").max(128),
+      })
+      .strict()
+      .safeParse(req.body)
+
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid password payload." })
+      return
+    }
+
+    try {
+      await auth.api.changePassword({
+        headers: fromNodeHeaders(req.headers),
+        body: {
+          currentPassword: parsed.data.currentPassword,
+          newPassword: parsed.data.newPassword,
+          revokeOtherSessions: true,
+        },
+      })
+    } catch {
+      res.status(401).json({ error: "Current password is incorrect.", code: "INVALID_PASSWORD" })
+      return
+    }
+
+    await getPool().query(`UPDATE "session" SET "recentAuthAt" = now(), "updatedAt" = now() WHERE "id" = $1`, [
+      ctx.session.id,
+    ])
+
+    await recordAuditLog({
+      userId: ctx.user.id,
+      eventType: "auth.password_changed",
+      requestId: req.requestId,
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    })
+
+    // Queue security alert via outbox (Discord DM + verified email)
+    const suffix = `${ctx.user.id}:${Math.floor(Date.now() / 5_000)}`
+    if (ctx.discord) {
+      await enqueueNotification({
+        idempotencyKey: `auth:pw_change:discord:${suffix}`,
+        domain: "auth",
+        eventType: "auth.password_reset_done",
+        channel: "discord_dm",
+        recipientUserId: ctx.user.id,
+        recipientAddress: ctx.discord.discordUserId,
+        fallbackEmail: ctx.user.emailVerified ? ctx.user.email : null,
+        payload: { occurredAt: new Date().toISOString() },
+      })
+    }
+    if (ctx.user.emailVerified) {
+      await enqueueNotification({
+        idempotencyKey: `auth:pw_change:email:${suffix}`,
+        domain: "auth",
+        eventType: "auth.password_reset_done",
+        channel: "email",
+        recipientUserId: ctx.user.id,
+        recipientAddress: ctx.user.email,
+        payload: { occurredAt: new Date().toISOString() },
+      })
+    }
+
+    res.json({ ok: true, otherSessionsRevoked: true })
+  }
+)
+
+// POST /api/account/email/change-request — requires recent auth, uses Better Auth verified changeEmail flow
+accountRouter.post(
+  "/email/change-request",
+  pgRateLimit({ name: "email_change", windowSeconds: 60, max: 4 }),
+  requireAuth,
+  requireRecentAuth,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    const parsed = z.object({ newEmail: z.string().trim().email().max(254) }).strict().safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: "Enter a valid email address." })
+      return
+    }
+    try {
+      await auth.api.changeEmail({
+        headers: fromNodeHeaders(req.headers),
+        body: {
+          newEmail: parsed.data.newEmail.toLowerCase(),
+          callbackURL: `${config.canonicalAppUrl}/account/security`,
+        },
+      })
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || "Could not start email change." })
+      return
+    }
+    await recordAuditLog({
+      userId: ctx.user.id,
+      eventType: "auth.email_change_requested",
+      requestId: req.requestId,
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    })
+    res.json({ ok: true })
+  }
+)
+
+// POST /api/account/mfa/cancel-enroll — discards an abandoned unverified TOTP setup
+accountRouter.post("/mfa/cancel-enroll", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  if (!ctx.user.twoFactorEnabled) {
+    await getPool().query(`DELETE FROM "twoFactor" WHERE "userId" = $1 AND "verified" = false`, [ctx.user.id])
+  }
+  res.json({ ok: true })
+})
+
+// POST /api/account/mfa/disable — customers only (staff MFA is mandatory); requires recent auth + password + valid TOTP
+accountRouter.post(
+  "/mfa/disable",
+  pgRateLimit({ name: "mfa_disable", windowSeconds: 60, max: 6 }),
+  requireAuth,
+  requireRecentAuth,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    if (isStaffRole(ctx.user.role)) {
+      res.status(403).json({
+        error: "Staff accounts cannot disable two-factor authentication.",
+        code: "STAFF_MFA_REQUIRED",
+      })
+      return
+    }
+    const parsed = z
+      .object({
+        password: z.string().min(1).max(200),
+        code: z.string().regex(/^\d{6}$/, "Enter a valid 6-digit authenticator code."),
+      })
+      .strict()
+      .safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Password and 6-digit code required." })
+      return
+    }
+
+    try {
+      await auth.api.verifyTOTP({
+        headers: fromNodeHeaders(req.headers),
+        body: { code: parsed.data.code },
+      })
+      await auth.api.disableTwoFactor({
+        headers: fromNodeHeaders(req.headers),
+        body: { password: parsed.data.password },
+      })
+    } catch {
+      res.status(401).json({ error: "Verification failed. Check your password and 6-digit code." })
+      return
+    }
+
+    await recordAuditLog({
+      userId: ctx.user.id,
+      eventType: "auth.mfa_disabled",
+      requestId: req.requestId,
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    })
+
+    if (ctx.user.emailVerified) {
+      await enqueueNotification({
+        idempotencyKey: `auth:mfa_disabled:email:${ctx.user.id}:${Math.floor(Date.now() / 5_000)}`,
+        domain: "auth",
+        eventType: "auth.mfa_disabled",
+        channel: "email",
+        recipientUserId: ctx.user.id,
+        recipientAddress: ctx.user.email,
+        payload: {
+          subject: "Two-factor authentication disabled — HypeBite",
+          message: "Authenticator MFA was disabled on your HypeBite account. If this wasn't you, secure your account immediately.",
+        },
+      })
+    }
+
+    res.json({ ok: true, twoFactorEnabled: false })
+  }
+)
+
+// POST /api/account/mfa/recovery-codes/regenerate — invalidates old recovery codes, returns new ones ONCE (never logged/emailed)
+accountRouter.post(
+  "/mfa/recovery-codes/regenerate",
+  pgRateLimit({ name: "mfa_recovery_regen", windowSeconds: 60, max: 5 }),
+  requireAuth,
+  requireRecentAuth,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    if (!ctx.user.twoFactorEnabled) {
+      res.status(400).json({ error: "Enable two-factor authentication first." })
+      return
+    }
+    const parsed = z
+      .object({
+        password: z.string().min(1).max(200),
+        code: z.string().regex(/^\d{6}$/, "Enter your current 6-digit authenticator code."),
+      })
+      .strict()
+      .safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Password and 6-digit code required." })
+      return
+    }
+
+    try {
+      await auth.api.verifyTOTP({
+        headers: fromNodeHeaders(req.headers),
+        body: { code: parsed.data.code },
+      })
+      const regenerated = await auth.api.generateBackupCodes({
+        headers: fromNodeHeaders(req.headers),
+        body: { password: parsed.data.password },
+      })
+      await recordAuditLog({
+        userId: ctx.user.id,
+        eventType: "auth.mfa_recovery_regenerated",
+        requestId: req.requestId,
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      })
+      res.json({ ok: true, backupCodes: regenerated.backupCodes })
+    } catch {
+      res.status(401).json({ error: "Could not verify password or authenticator code." })
+    }
+  }
+)
 
 // POST /api/account/reauth — Confirm password to refresh session.recentAuthAt before sensitive actions (e.g. Discord replace)
 accountRouter.post("/reauth", mfaLimiter, requireAuth, async (req, res) => {

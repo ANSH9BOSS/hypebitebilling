@@ -107,6 +107,16 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
                 Profile
               </RouteLink>
               <RouteLink
+                to="/account/security"
+                className={`inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg border px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                  pathname === "/account/security"
+                    ? "border-silver/50 bg-accent text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Security
+              </RouteLink>
+              <RouteLink
                 to="/dashboard"
                 className="inline-flex min-h-9 items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
@@ -191,6 +201,12 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
                     className="flex min-h-11 items-center justify-center rounded-lg border border-border bg-card text-sm font-medium text-foreground"
                   >
                     Profile
+                  </RouteLink>
+                  <RouteLink
+                    to="/account/security"
+                    className="flex min-h-11 items-center justify-center rounded-lg border border-border bg-card text-sm font-medium text-foreground"
+                  >
+                    Security
                   </RouteLink>
                   <RouteLink
                     to="/dashboard"

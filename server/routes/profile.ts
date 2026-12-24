@@ -358,9 +358,16 @@ profileRouter.put("/profile", profileWriteLimiter, requireAuth, async (req, res)
   })
 })
 
-// POST /api/account/password/set — allows Discord-only accounts to set an initial password
+// POST /api/account/password/set — allows Discord-only accounts with a verified email to set an initial password
 profileRouter.post("/password/set", passwordSetLimiter, requireAuth, async (req, res) => {
   const ctx = req.authCtx!
+  if (!ctx.user.emailVerified) {
+    res.status(403).json({
+      error: "Verify your email address before adding a password.",
+      code: "EMAIL_NOT_VERIFIED",
+    })
+    return
+  }
   const schema = z.object({
     newPassword: z.string().min(8, "Password must be at least 8 characters.").max(128),
   })

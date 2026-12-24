@@ -28,7 +28,28 @@ All browser requests use relative `/api/...` URLs proxied via nginx to `127.0.0.
 | `GET` | `/api/me` | Session | Signed-in account + server-derived `onboardingComplete` & `onboardingBlockers`. Legacy alias: `/api/auth/me`. |
 | `GET` | `/api/me/sessions` | Session | Lists active sessions for current user only. |
 | `DELETE` | `/api/me/sessions/:sessionId` | Session | Revokes owned session (`404` if owned by another user). Legacy alias: `POST /api/account/sessions/:id/revoke`. |
+| `POST` | `/api/account/sessions/revoke-others` | Session | Revokes all active sessions except the current device. |
 | `GET` | `/api/me/discord` | Session | Linked Discord profile, welcome DM status, and guild membership status (`joined`, `already_member`, `pending_screening`, `missing_scope`, `banned`, `failed`, `not_configured`). |
+| `GET` | `/api/account/security` | Session | Account Security overview: user flags (`emailVerified`, `twoFactorEnabled`, `hasPassword`, `isStaff`), `recentAuth`, Discord link & guild status, active sessions (`deviceLabel`, `maskedIp`, `authMethodLabel`, `isCurrent`), recent notification delivery status, and latest formatted security events. |
+| `GET` | `/api/account/security/history` | Session | Paginated (`page`, `limit` max `50`) sanitized security history scoped to the current user (no raw IPs, tokens, or internal IDs). |
+| `POST` | `/api/account/reauth` | Session | Verifies current password and refreshes `session.recentAuthAt` for sensitive actions. |
+| `POST` | `/api/account/password/change` | Session | Rate-limited (`pgRateLimit`). Requires current password + new password (8–128 chars). Calls Better Auth `changePassword` with `revokeOtherSessions: true`, refreshes `recentAuthAt`, logs `auth.password_changed`, and queues security alert (Discord DM + verified email). |
+| `POST` | `/api/account/password/set` | Session + Verified Email | Discord-only accounts only (`409 PASSWORD_ALREADY_SET` if credential exists, `403 EMAIL_NOT_VERIFIED` if email unverified). Adds initial password and logs `auth.password_set`. |
+| `POST` | `/api/account/email/change-request` | Session + Recent Auth | Rate-limited (`pgRateLimit`). Sends single-use confirmation link to the new email via Better Auth `changeEmail`; current email stays active until verified. Previous verified email is notified when the change completes. |
+| `POST` | `/api/account/mfa/enroll` | Session | Password-confirmed TOTP setup. Returns `qrDataUrl`, `manualSecret`, and one-time `backupCodes`. Not marked active until `/mfa/confirm` succeeds. |
+| `POST` | `/api/account/mfa/confirm` | Session | Verifies first 6-digit TOTP code, sets `session.mfaVerified = true`, refreshes `recentAuthAt`, and logs `auth.mfa_enrolled`. |
+| `POST` | `/api/account/mfa/cancel-enroll` | Session | Discards an abandoned unverified `twoFactor` setup row. |
+| `POST` | `/api/account/mfa/disable` | Customer + Recent Auth | Blocked for staff (`403 STAFF_MFA_REQUIRED`). Requires password + valid 6-digit TOTP. Logs `auth.mfa_disabled` and sends email alert. |
+| `POST` | `/api/account/mfa/recovery-codes/regenerate` | Session + Recent Auth | Rate-limited (`pgRateLimit`). Requires password + valid 6-digit TOTP. Invalidates previous codes, returns new single-use codes **once** (never logged/emailed/DM'd), logs `auth.mfa_recovery_regenerated`. |
+| `POST` | `/api/account/welcome-dm/retry` | Session | Re-queues the Discord welcome DM via the outbox worker (rate-limited, deduplicated). |
+
+### Lost Authenticator & Recovery Codes Process
+
+There is **no** self-service or support shortcut that bypasses MFA or grants staff access.
+
+1. **Customers with recovery codes:** Use a single-use recovery code during sign-in, then open `/account/security` to re-verify, regenerate codes, or re-enroll an authenticator device.
+2. **Customers who lost both authenticator and recovery codes:** Open a support ticket from the verified account email (or the linked Discord account) with recent invoice/order details. Only an **owner** with direct VPS/database access may reset the user's `twoFactor` row after out-of-band identity verification, revoking all existing sessions and logging the reset.
+3. **Staff accounts (`support`, `admin`, `owner`):** Staff MFA is mandatory and cannot be disabled via the API. Recovery requires out-of-band owner verification and server-side re-enrollment with immediate session revocation.
 
 ## Profile & Preferences
 
