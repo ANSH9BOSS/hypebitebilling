@@ -1,6 +1,7 @@
 import { config } from "./config.ts"
 import { runMigrations } from "./db/migrate.ts"
 import { closePool } from "./db/pool.ts"
+import { startDiscordPresence } from "./notifications/discord-presence.ts"
 import { startNotificationWorkerLoop } from "./notifications/worker.ts"
 
 async function main() {
@@ -8,11 +9,13 @@ async function main() {
     await runMigrations()
   }
 
-  const stop = startNotificationWorkerLoop()
+  const stopWorker = startNotificationWorkerLoop()
+  const stopPresence = startDiscordPresence()
 
   const shutdown = async (signal: string) => {
     console.log(`[worker] Received ${signal}, stopping...`)
-    stop()
+    stopPresence()
+    stopWorker()
     await closePool()
     process.exit(0)
   }
