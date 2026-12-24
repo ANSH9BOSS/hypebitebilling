@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   CheckCircle2,
   Loader2,
   LogOut,
@@ -268,18 +267,35 @@ export function AccountSecurityView({
     <div className="min-h-dvh bg-background text-foreground">
       <header className="border-b border-border">
         <div className="mx-auto flex h-16 max-w-5xl items-center gap-3 px-5">
-          <button
-            type="button"
-            onClick={() => onNavigate("/dashboard")}
-            className={`inline-flex items-center gap-2 rounded-full border border-input px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`}
-          >
-            <ArrowLeft className="size-4" />
-            Dashboard
-          </button>
-          <div className="flex items-center gap-2 max-sm:hidden">
-            <HypeBiteMark className="size-7" />
-            <span className="font-semibold tracking-tight">Account Security</span>
+          <div className="flex items-center gap-2.5">
+            <HypeBiteMark className="size-8" />
+            <span className="font-semibold tracking-tight">HypeBite</span>
           </div>
+          <nav className="ml-2 flex items-center gap-1.5 text-sm">
+            <button
+              type="button"
+              onClick={() => onNavigate("/account/security")}
+              className={`h-9 rounded-full px-3 font-medium text-foreground hover:bg-accent ${focusRing}`}
+            >
+              Security
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("/checkout")}
+              className={`h-9 rounded-full px-3 font-medium text-muted-foreground hover:bg-accent hover:text-foreground max-sm:hidden ${focusRing}`}
+            >
+              Checkout
+            </button>
+            {data?.user.isStaff && (
+              <button
+                type="button"
+                onClick={() => onNavigate("/staff")}
+                className={`h-9 rounded-full px-3 font-medium text-primary hover:bg-accent ${focusRing}`}
+              >
+                Staff
+              </button>
+            )}
+          </nav>
           <button
             type="button"
             onClick={() => void onSignOut()}

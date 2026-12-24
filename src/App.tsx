@@ -20,7 +20,6 @@ import {
 import { StatusBanner } from "./components/auth/auth-shell"
 import { ProtectedSubView } from "./components/auth/role-views"
 import { DiscordIcon, HypeBiteWordmark } from "./components/brand"
-import { DashboardPreview } from "./components/dashboard-preview"
 import { SplitField } from "./components/ui/split-field"
 import {
   apiJson,
@@ -186,8 +185,12 @@ export default function App() {
     }
   }, [nextPath, navigate, pendingDiscord, query, refreshMe, refreshPendingDiscord])
 
-  // Dedicated full-page authenticated views
-  if (!MOCK_AUTH_ENABLED && pathname === "/account/security" && me?.authenticated) {
+  // Dedicated full-page authenticated views (no fake demo dashboard)
+  if (
+    !MOCK_AUTH_ENABLED &&
+    me?.authenticated &&
+    (pathname === "/account/security" || (signedIn && (pathname === "/dashboard" || pathname === "/")))
+  ) {
     return (
       <MotionConfig reducedMotion="user">
         <AccountSecurityView
@@ -395,30 +398,15 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="relative h-dvh min-h-[680px] w-full overflow-hidden bg-background">
-        {/* Blurred hosting backdrop behind the frosted-glass auth card */}
-        <motion.div
-          inert={!signedIn}
-          className={`h-full ${signedIn ? "overflow-y-auto" : "overflow-hidden"}`}
-          initial={false}
-          animate={{
-            filter: signedIn
-              ? "brightness(1) saturate(1) blur(0px)"
-              : "brightness(0.78) saturate(1.2) blur(10px)",
-          }}
-          transition={{
-            duration: reduced ? 0 : 0.6,
-            delay: reduced || !signedIn ? 0 : 0.1,
-            ease: [0.22, 1, 0.36, 1],
-          }}
+        {/* Clean ambient gradient backdrop behind frosted-glass auth cards (no fake dashboard data) */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden"
         >
-          <DashboardPreview
-            locked={!signedIn}
-            onSignOut={() => void handleSignOut()}
-            onNavigate={MOCK_AUTH_ENABLED ? undefined : navigate}
-            isStaff={Boolean(me?.user?.isStaff)}
-            userLabel={me?.user?.email}
-          />
-        </motion.div>
+          <div className="absolute -top-32 -left-24 size-[34rem] rounded-full bg-[oklch(0.45_0.19_260/0.22)] blur-[110px]" />
+          <div className="absolute top-1/3 left-1/2 size-[30rem] -translate-x-1/2 rounded-full bg-[oklch(0.75_0.16_72/0.16)] blur-[120px]" />
+          <div className="absolute -right-24 -bottom-28 size-[34rem] rounded-full bg-[oklch(0.48_0.18_355/0.18)] blur-[115px]" />
+        </div>
 
         {/* Subtle top toast */}
         <div
