@@ -259,37 +259,42 @@ export function AuthPage({
               onAuthComplete(latest, destination)
             }}
             secondaryAction={
-              <button
-                type="button"
-                onClick={async () => {
-                  setError(null)
-                  if (!storefrontApi.isPreviewMode) {
-                    window.location.href = `/api/auth/discord/start?mode=login&next=${encodeURIComponent(destination)}`
-                    return
-                  }
-                  setBusy(true)
-                  try {
-                    const res = await storefrontApi.signIn({
-                      email: "discord.member@hypebite.host",
-                      password: "discord-oauth-session",
-                    })
-                    routeStep(res.user, res.nextStep)
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : "Discord sign-in failed.")
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-                disabled={busy}
-                className="flex min-h-11 w-full items-center justify-center gap-2.5 rounded-xl bg-discord px-4 text-sm font-semibold text-discord-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
-              >
-                <DiscordIcon className="size-4" />
-                <span>
-                  {storefrontApi.isPreviewMode
-                    ? "Continue with Discord (Preview)"
-                    : "Continue with Discord"}
-                </span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setError(null)
+                    if (!storefrontApi.isPreviewMode) {
+                      window.location.href = `/api/auth/discord/start?mode=login&next=${encodeURIComponent(destination)}`
+                      return
+                    }
+                    setBusy(true)
+                    try {
+                      const res = await storefrontApi.signIn({
+                        email: "discord.member@hypebite.host",
+                        password: "discord-oauth-session",
+                      })
+                      routeStep(res.user, res.nextStep)
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Discord sign-in failed.")
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                  disabled={busy}
+                  className="flex min-h-11 w-full items-center justify-center gap-2.5 rounded-xl bg-discord px-4 text-sm font-semibold text-discord-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+                >
+                  <DiscordIcon className="size-4" />
+                  <span>
+                    {storefrontApi.isPreviewMode
+                      ? "Continue with Discord (Preview)"
+                      : "Continue with Discord"}
+                  </span>
+                </button>
+                <p className="text-center text-[11px] leading-4 text-muted-foreground">
+                  Continuing with Discord will also request permission to join the HypeBite community server.
+                </p>
+              </div>
             }
             footer={
               <div className="space-y-2.5 text-center text-xs text-muted-foreground">

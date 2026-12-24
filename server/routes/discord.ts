@@ -16,10 +16,15 @@ import {
   OAUTH_STATE_COOKIE,
   PENDING_DISCORD_COOKIE,
 } from "../lib/discord-oauth.ts"
+import {
+  getStoredGuildStatus,
+  joinDiscordGuild,
+  saveGuildMembershipStatus,
+} from "../lib/discord-guild.ts"
 import { buildSafeUrl, sanitizeReturnTo } from "../lib/redirect.ts"
 import { isStaffRole } from "../lib/roles.ts"
 import {
-  encryptSecret,
+  decryptSecret,
   generateId,
   getClientIp,
   getUserAgent,
@@ -46,25 +51,36 @@ function isPgUniqueViolation(err: unknown): boolean {
   return Boolean(err && typeof err === "object" && (err as { code?: string }).code === "23505")
 }
 
-// GET /api/auth/discord/start?mode=login|link|replace&next=/checkout
+// GET /api/auth/discord/start?mode=login|link|replace|join_guild&next=/checkout
 discordRouter.get("/start", discordLimiter, async (req, res) => {
   const modeRaw = typeof req.query.mode === "string" ? req.query.mode : "login"
-  const mode = modeRaw === "link" || modeRaw === "replace" ? modeRaw : "login"
-  const returnTo = sanitizeReturnTo(req.query.next, mode === "replace" ? "/account/security" : "/dashboard")
+  const mode =
+    modeRaw === "link" || modeRaw === "replace" || modeRaw === "join_guild" ? modeRaw : "login"
+  const defaultNext = mode === "replace" ? "/account/security" : mode === "join_guild" ? "/profile" : "/dashboard"
+  const returnTo = sanitizeReturnTo(req.query.next, defaultNext)
 
   if (!config.discordOAuthConfigured) {
     res.redirect(
       302,
-      buildSafeUrl(mode === "replace" ? "/account/security" : mode === "link" ? "/onboarding" : "/login", {
-        error: "discord_not_configured",
-        next: returnTo,
-      })
+      buildSafeUrl(
+        mode === "replace"
+          ? "/account/security"
+          : mode === "join_guild"
+            ? "/profile"
+            : mode === "link"
+              ? "/onboarding"
+              : "/login",
+        {
+          error: "discord_not_configured",
+          next: returnTo,
+        }
+      )
     )
     return
   }
 
   let userId: string | null = null
-  if (mode === "link" || mode === "replace") {
+  if (mode === "link" || mode === "replace" || mode === "join_guild") {
     const sessionCtx = await getSessionFromRequest(req)
     if (!sessionCtx) {
       res.redirect(302, buildSafeUrl("/login", { next: returnTo }))
@@ -72,6 +88,10 @@ discordRouter.get("/start", discordLimiter, async (req, res) => {
     }
     if (mode === "replace" && !isSessionRecent(sessionCtx)) {
       res.redirect(302, buildSafeUrl("/account/security", { error: "recent_auth_required" }))
+      return
+    }
+    if (mode === "join_guild" && !sessionCtx.discord) {
+      res.redirect(302, buildSafeUrl("/profile", { error: "discord_not_linked" }))
       return
     }
     userId = sessionCtx.user.id
@@ -105,15 +125,22 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
   const returnTo = stateRow?.return_to ?? "/dashboard"
   const mode = stateRow?.mode ?? "login"
 
+  const errorTarget =
+    mode === "replace"
+      ? "/account/security"
+      : mode === "join_guild"
+        ? "/profile"
+        : mode === "link"
+          ? "/onboarding"
+          : "/login"
+
   if (oauthError) {
-    const target = mode === "replace" ? "/account/security" : mode === "link" ? "/onboarding" : "/login"
-    res.redirect(302, buildSafeUrl(target, { error: "discord_canceled", next: returnTo }))
+    res.redirect(302, buildSafeUrl(errorTarget, { error: "discord_canceled", next: returnTo }))
     return
   }
 
   if (!stateRow || !code) {
-    const target = mode === "replace" ? "/account/security" : mode === "link" ? "/onboarding" : "/login"
-    res.redirect(302, buildSafeUrl(target, { error: "discord_invalid_state", next: returnTo }))
+    res.redirect(302, buildSafeUrl(errorTarget, { error: "discord_invalid_state", next: returnTo }))
     return
   }
 
@@ -125,17 +152,37 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
     profile = exchanged.profile
   } catch (err) {
     console.error("[discord] callback exchange failed:", (err as Error).message)
-    const target = mode === "replace" ? "/account/security" : mode === "link" ? "/onboarding" : "/login"
-    res.redirect(302, buildSafeUrl(target, { error: "discord_exchange_failed", next: returnTo }))
+    res.redirect(302, buildSafeUrl(errorTarget, { error: "discord_exchange_failed", next: returnTo }))
     return
   }
 
   const ipAddress = getClientIp(req)
   const userAgent = getUserAgent(req)
-  const tokenExpiresAt = tokens.expires_in ? new Date(Date.now() + tokens.expires_in * 1000) : null
-  const encAccess = encryptSecret(tokens.access_token)
-  const encRefresh = tokens.refresh_token ? encryptSecret(tokens.refresh_token) : null
-  const scope = tokens.scope ?? "identify email"
+  const scope = tokens.scope ?? "identify email guilds.join"
+
+  // MODE 0: Explicit "Join HypeBite Discord" re-authorization (does not unlink/replace Discord account)
+  if (mode === "join_guild") {
+    const sessionCtx = await getSessionFromRequest(req)
+    if (!sessionCtx || sessionCtx.user.id !== stateRow.user_id || !sessionCtx.discord) {
+      res.redirect(302, buildSafeUrl("/login", { next: "/profile" }))
+      return
+    }
+    if (sessionCtx.discord.discordUserId !== profile.id) {
+      res.redirect(302, buildSafeUrl("/profile", { error: "discord_account_mismatch" }))
+      return
+    }
+    const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+    await saveGuildMembershipStatus(sessionCtx.user.id, joinResult)
+    await recordAuditLog({
+      userId: sessionCtx.user.id,
+      eventType: "discord.guild_join_attempt",
+      ipAddress,
+      userAgent,
+      metadata: { status: joinResult.status, mode: "join_guild" },
+    })
+    res.redirect(302, buildSafeUrl("/profile", { guild: joinResult.status }))
+    return
+  }
 
   // MODE 1: Replace existing linked Discord account (atomic swap ONLY after success + recent auth check)
   if (mode === "replace") {
@@ -166,10 +213,9 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
         await client.query(`DELETE FROM "account" WHERE "providerId" = 'discord' AND "userId" = $1`, [sessionCtx.user.id])
         await client.query(
           `INSERT INTO "account" (
-             "id", "accountId", "providerId", "userId", "accessToken", "refreshToken",
-             "accessTokenExpiresAt", "scope", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, 'discord', $3, $4, $5, $6, $7, now(), now())`,
-          [generateId(), profile.id, sessionCtx.user.id, encAccess, encRefresh, tokenExpiresAt, scope]
+             "id", "accountId", "providerId", "userId", "scope", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'discord', $3, $4, now(), now())`,
+          [generateId(), profile.id, sessionCtx.user.id, scope]
         )
 
         const welcomeJobId = generateId()
@@ -232,6 +278,10 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
         })
       }
 
+      // Try joining HypeBite server with short-lived in-memory token (never blocks replacement)
+      const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+      await saveGuildMembershipStatus(sessionCtx.user.id, joinResult)
+
       await recordAuditLog({
         userId: sessionCtx.user.id,
         eventType: "auth.discord_replaced",
@@ -266,10 +316,9 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
       await withTransaction(async (client) => {
         await client.query(
           `INSERT INTO "account" (
-             "id", "accountId", "providerId", "userId", "accessToken", "refreshToken",
-             "accessTokenExpiresAt", "scope", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, 'discord', $3, $4, $5, $6, $7, now(), now())`,
-          [generateId(), profile.id, sessionCtx.user.id, encAccess, encRefresh, tokenExpiresAt, scope]
+             "id", "accountId", "providerId", "userId", "scope", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'discord', $3, $4, now(), now())`,
+          [generateId(), profile.id, sessionCtx.user.id, scope]
         )
 
         await client.query(
@@ -312,6 +361,9 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
         })
       }
 
+      const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+      await saveGuildMembershipStatus(sessionCtx.user.id, joinResult)
+
       await recordAuditLog({
         userId: sessionCtx.user.id,
         eventType: "auth.discord_linked",
@@ -352,13 +404,12 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
 
   if (existingAccountRows[0]) {
     const existing = existingAccountRows[0]
-    // Update stored Discord tokens & metadata
+    // Update scope & profile metadata (do NOT persist long-term OAuth tokens for guild join)
     await getPool().query(
       `UPDATE "account"
-       SET "accessToken" = $2, "refreshToken" = COALESCE($3, "refreshToken"),
-           "accessTokenExpiresAt" = $4, "scope" = $5, "updatedAt" = now()
+       SET "accessToken" = NULL, "refreshToken" = NULL, "scope" = $2, "updatedAt" = now()
        WHERE "providerId" = 'discord' AND "accountId" = $1`,
-      [profile.id, encAccess, encRefresh, tokenExpiresAt, scope]
+      [profile.id, scope]
     )
     await getPool().query(
       `INSERT INTO "discord_profiles" (
@@ -382,6 +433,13 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
         Boolean(profile.verified),
       ]
     )
+
+    // Skip repeated guild join work if membership is already confirmed
+    const currentGuildStatus = await getStoredGuildStatus(existing.userId)
+    if (currentGuildStatus !== "joined" && currentGuildStatus !== "already_member" && currentGuildStatus !== "banned") {
+      const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+      await saveGuildMembershipStatus(existing.userId, joinResult)
+    }
 
     // Staff or MFA-enabled users must still pass authenticator MFA before getting a full session
     if (existing.twoFactorEnabled) {
@@ -458,10 +516,9 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
       )
       await client.query(
         `INSERT INTO "account" (
-           "id", "accountId", "providerId", "userId", "accessToken", "refreshToken",
-           "accessTokenExpiresAt", "scope", "createdAt", "updatedAt"
-         ) VALUES ($1, $2, 'discord', $3, $4, $5, $6, $7, now(), now())`,
-        [generateId(), profile.id, newUserId, encAccess, encRefresh, tokenExpiresAt, scope]
+           "id", "accountId", "providerId", "userId", "scope", "createdAt", "updatedAt"
+         ) VALUES ($1, $2, 'discord', $3, $4, now(), now())`,
+        [generateId(), profile.id, newUserId, scope]
       )
       await client.query(
         `INSERT INTO "discord_profiles" (
@@ -480,6 +537,10 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
     res.redirect(302, buildSafeUrl("/login", { error: "discord_signup_failed", next: returnTo }))
     return
   }
+
+  // Attempt automatic guild join (never blocks first-time Discord signup)
+  const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+  await saveGuildMembershipStatus(newUserId, joinResult)
 
   await enqueueNotification({
     idempotencyKey: `auth:welcome_dm:${newUserId}:${profile.id}`,
@@ -609,18 +670,9 @@ discordRouter.post("/complete-email", discordLimiter, async (req, res) => {
       )
       await client.query(
         `INSERT INTO "account" (
-           "id", "accountId", "providerId", "userId", "accessToken", "refreshToken",
-           "accessTokenExpiresAt", "scope", "createdAt", "updatedAt"
-         ) VALUES ($1, $2, 'discord', $3, $4, $5, $6, $7, now(), now())`,
-        [
-          generateId(),
-          pending.discord_user_id,
-          newUserId,
-          pending.access_token_encrypted,
-          pending.refresh_token_encrypted,
-          pending.token_expires_at,
-          pending.scope ?? "identify email",
-        ]
+           "id", "accountId", "providerId", "userId", "scope", "createdAt", "updatedAt"
+         ) VALUES ($1, $2, 'discord', $3, $4, now(), now())`,
+        [generateId(), pending.discord_user_id, newUserId, pending.scope ?? "identify email guilds.join"]
       )
       await client.query(
         `INSERT INTO "discord_profiles" (
@@ -639,6 +691,19 @@ discordRouter.post("/complete-email", discordLimiter, async (req, res) => {
       return
     }
     throw err
+  }
+
+  // Join server using transient token from pending_discord_links, then delete pending row
+  if (pending.access_token_encrypted) {
+    try {
+      const transientToken = decryptSecret(pending.access_token_encrypted)
+      const joinResult = await joinDiscordGuild(pending.discord_user_id, transientToken, {
+        grantedScope: pending.scope ?? undefined,
+      })
+      await saveGuildMembershipStatus(newUserId, joinResult)
+    } catch {
+      await saveGuildMembershipStatus(newUserId, { status: "failed", error: "Could not complete server join." })
+    }
   }
 
   await deletePendingDiscordLink(pending.id, res)
@@ -704,18 +769,9 @@ discordRouter.post("/link-existing", discordLimiter, requireAuth, async (req, re
     await withTransaction(async (client) => {
       await client.query(
         `INSERT INTO "account" (
-           "id", "accountId", "providerId", "userId", "accessToken", "refreshToken",
-           "accessTokenExpiresAt", "scope", "createdAt", "updatedAt"
-         ) VALUES ($1, $2, 'discord', $3, $4, $5, $6, $7, now(), now())`,
-        [
-          generateId(),
-          pending.discord_user_id,
-          sessionCtx.user.id,
-          pending.access_token_encrypted,
-          pending.refresh_token_encrypted,
-          pending.token_expires_at,
-          pending.scope ?? "identify email",
-        ]
+           "id", "accountId", "providerId", "userId", "scope", "createdAt", "updatedAt"
+         ) VALUES ($1, $2, 'discord', $3, $4, now(), now())`,
+        [generateId(), pending.discord_user_id, sessionCtx.user.id, pending.scope ?? "identify email guilds.join"]
       )
 
       await client.query(
@@ -743,6 +799,19 @@ discordRouter.post("/link-existing", discordLimiter, requireAuth, async (req, re
       return
     }
     throw err
+  }
+
+  // Join server using transient token from pending_discord_links, then delete pending row
+  if (pending.access_token_encrypted) {
+    try {
+      const transientToken = decryptSecret(pending.access_token_encrypted)
+      const joinResult = await joinDiscordGuild(pending.discord_user_id, transientToken, {
+        grantedScope: pending.scope ?? undefined,
+      })
+      await saveGuildMembershipStatus(sessionCtx.user.id, joinResult)
+    } catch {
+      await saveGuildMembershipStatus(sessionCtx.user.id, { status: "failed", error: "Could not complete server join." })
+    }
   }
 
   await deletePendingDiscordLink(pending.id, res)

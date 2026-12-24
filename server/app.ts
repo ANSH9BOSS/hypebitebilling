@@ -11,6 +11,7 @@ import { config } from "./config.ts"
 import { getPool } from "./db/pool.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
+import { profileRouter } from "./routes/profile.ts"
 import { protectedRouter } from "./routes/protected.ts"
 import { storefrontRouter } from "./routes/storefront.ts"
 
@@ -112,6 +113,7 @@ export function createApp() {
   app.use("/api", express.json({ limit: "64kb" }))
 
   app.use("/api/account", accountRouter)
+  app.use("/api/account", profileRouter)
   app.use("/api/storefront", storefrontRouter)
   app.use("/api", protectedRouter)
 

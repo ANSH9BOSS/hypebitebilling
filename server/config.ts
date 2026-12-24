@@ -29,8 +29,10 @@ const envSchema = z.object({
   DISCORD_CLIENT_SECRET: z.string().optional(),
   DISCORD_REDIRECT_URI: z.string().url().optional(),
 
-  // Discord Bot (REST v10 DM notifications)
+  // Discord Bot (REST v10 DM notifications) & Community Server auto-join
   DISCORD_BOT_TOKEN: z.string().optional(),
+  DISCORD_GUILD_ID: z.string().optional(),
+  DISCORD_INVITE_URL: z.string().optional(),
   DISCORD_API_BASE_URL: z.string().url().default("https://discord.com/api/v10"),
 
   // Email delivery (SMTP or Resend)
@@ -77,6 +79,17 @@ export const config = {
   discordRedirectUri: (parsed.DISCORD_REDIRECT_URI ?? `${canonicalAppUrl}/api/auth/callback/discord`).replace(/\/+$/, ""),
   discordOAuthConfigured: Boolean(parsed.DISCORD_CLIENT_ID && parsed.DISCORD_CLIENT_SECRET),
   discordBotConfigured: Boolean(parsed.DISCORD_BOT_TOKEN),
+  discordGuildConfigured: Boolean(parsed.DISCORD_BOT_TOKEN && parsed.DISCORD_GUILD_ID?.trim()),
+  discordInviteUrl: (() => {
+    const raw = parsed.DISCORD_INVITE_URL?.trim()
+    if (!raw) return null
+    try {
+      const u = new URL(raw)
+      return u.protocol === "https:" ? u.toString() : null
+    } catch {
+      return null
+    }
+  })(),
   emailConfigured:
     parsed.EMAIL_PROVIDER === "console"
       ? true

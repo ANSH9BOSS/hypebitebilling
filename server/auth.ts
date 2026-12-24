@@ -391,6 +391,9 @@ export interface AuthenticatedContext {
     welcomeDmStatus: string
     welcomeDmLastAttemptAt: Date | null
     welcomeDmError: string | null
+    guildMembershipStatus: string
+    guildMembershipCheckedAt: Date | null
+    guildMembershipError: string | null
   } | null
 }
 
@@ -427,13 +430,17 @@ export async function getSessionFromRequest(req: Request): Promise<Authenticated
       welcome_dm_status: string | null
       welcome_dm_last_attempt_at: Date | null
       welcome_dm_error: string | null
+      guild_membership_status: string | null
+      guild_membership_checked_at: Date | null
+      guild_membership_error: string | null
     }>(
       `SELECT
          u."id" AS user_id, u."name", u."email", u."emailVerified", u."image", u."role", u."twoFactorEnabled", u."createdAt" AS user_created_at,
          s."id" AS session_id, s."token" AS session_token, s."expiresAt", s."ipAddress", s."userAgent", s."mfaVerified", s."authMethod", s."recentAuthAt",
          d."discord_user_id", d."username" AS discord_username, d."global_name" AS discord_global_name,
          d."avatar" AS discord_avatar, d."linked_at" AS discord_linked_at,
-         d."welcome_dm_status", d."welcome_dm_last_attempt_at", d."welcome_dm_error"
+         d."welcome_dm_status", d."welcome_dm_last_attempt_at", d."welcome_dm_error",
+         d."guild_membership_status", d."guild_membership_checked_at", d."guild_membership_error"
        FROM "session" s
        JOIN "user" u ON u."id" = s."userId"
        LEFT JOIN "discord_profiles" d ON d."user_id" = u."id"
@@ -476,6 +483,9 @@ export async function getSessionFromRequest(req: Request): Promise<Authenticated
             welcomeDmStatus: row.welcome_dm_status ?? "pending",
             welcomeDmLastAttemptAt: row.welcome_dm_last_attempt_at,
             welcomeDmError: row.welcome_dm_error,
+            guildMembershipStatus: row.guild_membership_status ?? "unknown",
+            guildMembershipCheckedAt: row.guild_membership_checked_at,
+            guildMembershipError: row.guild_membership_error,
           }
         : null,
     }

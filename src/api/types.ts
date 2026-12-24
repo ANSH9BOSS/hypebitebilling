@@ -168,6 +168,19 @@ export interface InvoiceRecord {
   selection: OrderSelection
   customerEmail: string
   customerName: string
+  billingDetails?: {
+    firstName?: string
+    lastName?: string
+    phone?: string
+    companyName?: string
+    taxId?: string
+    addressLine1?: string
+    addressLine2?: string
+    city?: string
+    stateRegion?: string
+    postalCode?: string
+    country?: string
+  } | null
   createdAt: string
   notifications: NotificationDelivery[]
   simulated?: boolean

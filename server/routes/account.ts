@@ -37,6 +37,8 @@ export async function getMeHandler(req: Request, res: Response): Promise<void> {
   const providers = {
     discordOAuthConfigured: config.discordOAuthConfigured,
     discordBotConfigured: config.discordBotConfigured,
+    discordGuildConfigured: config.discordGuildConfigured,
+    discordInviteUrl: config.discordInviteUrl,
     emailConfigured: config.emailConfigured,
     discordCallbackUrl: config.discordRedirectUri,
   }

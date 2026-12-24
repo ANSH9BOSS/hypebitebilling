@@ -21,6 +21,7 @@ import {
 } from "../../api"
 import { HOSTING_LOCATIONS } from "../../catalog/data"
 import { formatINR, getCycleLabel, getCycleSuffix } from "../../catalog/pricing"
+import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
 import { DiscordIcon } from "../brand"
 import { CopyButton } from "../ui/motion-primitives"
@@ -95,6 +96,42 @@ export function CheckoutPage({
   const [submitError, setSubmitError] = React.useState<string | null>(null)
   const [receipt, setReceipt] = React.useState<InvoiceRecord | null>(null)
   const [reusedIdempotency, setReusedIdempotency] = React.useState(false)
+  const [billingSummary, setBillingSummary] = React.useState<{
+    name: string
+    address: string
+    missingFields: string[]
+  } | null>(null)
+
+  React.useEffect(() => {
+    if (!user || storefrontApi.isPreviewMode) {
+      setBillingSummary(null)
+      return
+    }
+    let active = true
+    void (async () => {
+      const res = await apiJson<{
+        profile: {
+          firstName: string
+          lastName: string
+          companyName: string
+          addressLine1: string
+          city: string
+          stateRegion: string
+          postalCode: string
+          country: string
+        }
+        completion: { missingFields: string[] }
+      }>("/api/account/profile")
+      if (!active || !res.ok) return
+      const p = res.data.profile
+      const name = [p.firstName, p.lastName].filter(Boolean).join(" ") || p.companyName || user.name
+      const address = [p.addressLine1, p.city, p.stateRegion, p.postalCode, p.country].filter(Boolean).join(", ")
+      setBillingSummary({ name, address, missingFields: res.data.completion.missingFields })
+    })()
+    return () => {
+      active = false
+    }
+  }, [user])
 
   // Stable idempotency key for the active order attempt (regenerated only when order changes)
   const idempotencyKeyRef = React.useRef<string>(createIdempotencyKey())
@@ -512,6 +549,29 @@ export function CheckoutPage({
                       />
                       <span>I confirm the updated total of {formatINR(quote.totalPaise)}.</span>
                     </label>
+                  </div>
+                )}
+
+                {billingSummary && (
+                  <div className="rounded-xl border border-border bg-surface-subtle p-3.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">Billing details</span>
+                      <RouteLink
+                        to="/profile"
+                        className="font-medium text-silver underline underline-offset-4 hover:text-foreground"
+                      >
+                        Edit profile
+                      </RouteLink>
+                    </div>
+                    <p className="mt-1 text-foreground/90">{billingSummary.name}</p>
+                    {billingSummary.address && (
+                      <p className="mt-0.5 text-muted-foreground">{billingSummary.address}</p>
+                    )}
+                    {billingSummary.missingFields.length > 0 && (
+                      <p className="mt-1.5 text-warning">
+                        Missing: {billingSummary.missingFields.join(", ")}
+                      </p>
+                    )}
                   </div>
                 )}
 

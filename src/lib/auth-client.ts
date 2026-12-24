@@ -22,14 +22,19 @@ export interface DiscordStatus {
   globalName: string | null
   avatar: string | null
   linkedAt: string
-  welcomeDmStatus: "pending" | "sent" | "failed" | "blocked_fallback_sent" | "not_configured" | string
+  welcomeDmStatus: string
   welcomeDmLastAttemptAt: string | null
   welcomeDmError: string | null
+  guildMembershipStatus?: string
+  guildMembershipCheckedAt?: string | null
+  guildMembershipError?: string | null
 }
 
 export interface ProviderFlags {
   discordOAuthConfigured: boolean
   discordBotConfigured: boolean
+  discordGuildConfigured?: boolean
+  discordInviteUrl?: string | null
   emailConfigured: boolean
   discordCallbackUrl: string
 }

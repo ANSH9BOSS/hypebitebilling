@@ -736,17 +736,22 @@ export function OnboardingCard({
             </span>
           </div>
           {needsDiscord ? (
-            <button
-              type="button"
-              disabled={!me.providers.discordOAuthConfigured}
-              onClick={() => {
-                window.location.href = `/api/auth/discord/start?mode=link&next=${encodeURIComponent(nextPath)}`
-              }}
-              className={`${discordButton} mt-3 h-11 text-sm`}
-            >
-              <DiscordIcon />
-              Link Discord
-            </button>
+            <div className="mt-3 space-y-2">
+              <button
+                type="button"
+                disabled={!me.providers.discordOAuthConfigured}
+                onClick={() => {
+                  window.location.href = `/api/auth/discord/start?mode=link&next=${encodeURIComponent(nextPath)}`
+                }}
+                className={`${discordButton} h-11 text-sm`}
+              >
+                <DiscordIcon />
+                Link Discord
+              </button>
+              <p className="text-center text-[11px] leading-4 text-foreground/65">
+                Continuing with Discord will also request permission to join the HypeBite community server.
+              </p>
+            </div>
           ) : (
             me.discord &&
             (me.discord.welcomeDmStatus === "failed" ||

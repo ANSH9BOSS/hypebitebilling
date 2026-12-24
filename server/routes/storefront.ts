@@ -12,6 +12,7 @@ import { isStaffRole } from "../lib/roles.ts"
 import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
 import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
+import { loadUserProfile, toBillingSnapshot } from "./profile.ts"
 import type {
   HostingLocation,
   InvoiceLineItem,
@@ -59,11 +60,12 @@ interface InvoiceRow {
   amount_due_paise: number
   customer_email: string
   customer_name: string
+  billing_snapshot_json: Record<string, unknown> | null
   due_at: Date
   created_at: Date
 }
 
-function mapInvoiceRow(row: InvoiceRow, notifications: NotificationDelivery[]): InvoiceRecord {
+function mapInvoiceRow(row: InvoiceRow, notifications: NotificationDelivery[]): InvoiceRecord & { billingDetails?: Record<string, unknown> | null } {
   return {
     id: row.id,
     invoiceNumber: row.invoice_number,
@@ -81,6 +83,7 @@ function mapInvoiceRow(row: InvoiceRow, notifications: NotificationDelivery[]): 
     selection: row.selection_json,
     customerEmail: row.customer_email,
     customerName: row.customer_name,
+    billingDetails: row.billing_snapshot_json ?? null,
     createdAt: new Date(row.created_at).toISOString(),
     notifications,
   }
@@ -221,6 +224,7 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
   const dueAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
   const ipAddress = getClientIp(req)
   const userAgent = getUserAgent(req)
+  const profileSnapshot = toBillingSnapshot(await loadUserProfile(ctx.user.id, ctx.user.name))
 
   let createdRow: InvoiceRow | null = null
   let reused = false
@@ -248,14 +252,14 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
            "product_kind", "plan_id", "plan_name",
            "selection_json", "line_items_json",
            "subtotal_paise", "taxes_paise", "fees_paise", "discount_paise", "amount_due_paise",
-           "customer_email", "customer_name", "due_at"
+           "customer_email", "customer_name", "billing_snapshot_json", "due_at"
          ) VALUES (
            $1,$2,$3,$4,
            'awaiting_payment','Awaiting payment','INR',$5,
            $6,$7,$8,
            $9::jsonb,$10::jsonb,
            $11,0,0,0,$12,
-           $13,$14,$15
+           $13,$14,$15::jsonb,$16
          ) RETURNING *`,
         [
           invoiceId,
@@ -272,6 +276,7 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
           computed.quote.totalPaise,
           ctx.user.email,
           ctx.user.name,
+          JSON.stringify(profileSnapshot),
           dueAt,
         ]
       )

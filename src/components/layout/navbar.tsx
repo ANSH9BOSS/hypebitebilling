@@ -95,16 +95,28 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
           </div>
 
           {user ? (
-            <RouteLink
-              to="/dashboard"
-              className="hidden min-h-9 items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:inline-flex"
-            >
-              <UserRound className="size-4 text-muted-foreground" aria-hidden="true" />
-              <span>Billing</span>
-              {invoiceCount > 0 && (
-                <span className="tabular-nums text-xs text-muted-foreground">({invoiceCount})</span>
-              )}
-            </RouteLink>
+            <div className="hidden items-center gap-1.5 sm:flex">
+              <RouteLink
+                to="/profile"
+                className={`inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg border px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                  pathname === "/profile"
+                    ? "border-silver/50 bg-accent text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Profile
+              </RouteLink>
+              <RouteLink
+                to="/dashboard"
+                className="inline-flex min-h-9 items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                <UserRound className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span>Billing</span>
+                {invoiceCount > 0 && (
+                  <span className="tabular-nums text-xs text-muted-foreground">({invoiceCount})</span>
+                )}
+              </RouteLink>
+            </div>
           ) : (
             <RouteLink
               to="/auth"
@@ -171,15 +183,23 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
               <ThemeSwitcher compact />
             </div>
 
-            <div className="mt-3">
+            <div className="mt-3 flex flex-col gap-2">
               {user ? (
-                <RouteLink
-                  to="/dashboard"
-                  className="flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border bg-card text-sm font-medium text-foreground"
-                >
-                  <UserRound className="size-4" aria-hidden="true" />
-                  <span>Billing{invoiceCount > 0 ? ` (${invoiceCount})` : ""}</span>
-                </RouteLink>
+                <>
+                  <RouteLink
+                    to="/profile"
+                    className="flex min-h-11 items-center justify-center rounded-lg border border-border bg-card text-sm font-medium text-foreground"
+                  >
+                    Profile
+                  </RouteLink>
+                  <RouteLink
+                    to="/dashboard"
+                    className="flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border bg-card text-sm font-medium text-foreground"
+                  >
+                    <UserRound className="size-4" aria-hidden="true" />
+                    <span>Billing{invoiceCount > 0 ? ` (${invoiceCount})` : ""}</span>
+                  </RouteLink>
+                </>
               ) : (
                 <RouteLink
                   to="/auth"

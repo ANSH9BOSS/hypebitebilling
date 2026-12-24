@@ -274,6 +274,13 @@ export function AccountSecurityView({
           <nav className="ml-2 flex items-center gap-1.5 text-sm">
             <button
               type="button"
+              onClick={() => onNavigate("/profile")}
+              className={`h-9 rounded-full px-3 font-medium text-muted-foreground hover:bg-accent hover:text-foreground ${focusRing}`}
+            >
+              Profile
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate("/account/security")}
               className={`h-9 rounded-full px-3 font-medium text-foreground hover:bg-accent ${focusRing}`}
             >

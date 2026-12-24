@@ -26,6 +26,7 @@ import { HourlyLabPage } from "./components/pages/hourly-lab-page"
 import { InvoicesPage } from "./components/pages/invoices-page"
 import { LandingPage } from "./components/pages/landing-page"
 import { MinecraftPage } from "./components/pages/minecraft-page"
+import { ProfilePage } from "./components/pages/profile-page"
 import { VpsPage } from "./components/pages/vps-page"
 import { HoloMosaic } from "./components/ui/holo-mosaic"
 import type { MinecraftTierId, VpsCategoryId } from "./catalog/types"
@@ -290,6 +291,16 @@ export default function App() {
             onSignOut={handleSignOut}
           />
         </div>
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && pathname === "/profile") {
+      return (
+        <ProfilePage
+          queryParams={searchParams}
+          onNavigate={(to) => navigate(to)}
+          onRefreshAuth={refreshAuthState}
+        />
       )
     }
 

@@ -8,7 +8,7 @@ export const OAUTH_STATE_COOKIE = "hb_discord_state"
 export const PENDING_DISCORD_COOKIE = "hb_discord_pending"
 export const PENDING_MFA_COOKIE = "hb_pending_mfa"
 
-export type DiscordOAuthMode = "login" | "link" | "replace"
+export type DiscordOAuthMode = "login" | "link" | "replace" | "join_guild"
 
 export interface DiscordUserProfile {
   id: string
@@ -72,12 +72,12 @@ export async function createDiscordAuthorizationRedirect(params: {
 
   setHttpOnlyCookie(params.res, OAUTH_STATE_COOKIE, cookieToken, 10 * 60 * 1000)
 
-  // Only request the minimal scopes needed for identity and email
+  // Only request identity, email, and guilds.join (for HypeBite community server auto-join)
   const url = new URL("https://discord.com/oauth2/authorize")
   url.searchParams.set("client_id", config.DISCORD_CLIENT_ID)
   url.searchParams.set("redirect_uri", config.discordRedirectUri)
   url.searchParams.set("response_type", "code")
-  url.searchParams.set("scope", "identify email")
+  url.searchParams.set("scope", "identify email guilds.join")
   url.searchParams.set("state", state)
   url.searchParams.set("code_challenge", codeChallenge)
   url.searchParams.set("code_challenge_method", "S256")
@@ -188,7 +188,7 @@ export async function createPendingDiscordLink(params: {
       encryptSecret(params.tokens.access_token),
       params.tokens.refresh_token ? encryptSecret(params.tokens.refresh_token) : null,
       tokenExpiresAt,
-      params.tokens.scope ?? "identify email",
+      params.tokens.scope ?? "identify email guilds.join",
       expiresAt,
     ]
   )

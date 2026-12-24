@@ -153,6 +153,35 @@ export function InvoicesPage({
             </div>
           )}
 
+          {invoice.billingDetails && (
+            <div className="mt-6 rounded-xl border border-border bg-surface-subtle p-4 text-xs">
+              <p className="font-semibold uppercase tracking-[0.12em] text-silver/80">Billed to</p>
+              <p className="mt-1.5 text-sm font-medium text-foreground">
+                {[invoice.billingDetails.firstName, invoice.billingDetails.lastName]
+                  .filter(Boolean)
+                  .join(" ") || invoice.customerName}
+                {invoice.billingDetails.companyName ? ` · ${invoice.billingDetails.companyName}` : ""}
+              </p>
+              <p className="mt-0.5 text-muted-foreground">
+                {[
+                  invoice.billingDetails.addressLine1,
+                  invoice.billingDetails.addressLine2,
+                  invoice.billingDetails.city,
+                  invoice.billingDetails.stateRegion,
+                  invoice.billingDetails.postalCode,
+                  invoice.billingDetails.country,
+                ]
+                  .filter(Boolean)
+                  .join(", ") || invoice.customerEmail}
+              </p>
+              {invoice.billingDetails.taxId && (
+                <p className="mt-0.5 font-mono text-muted-foreground">
+                  Tax ID: {invoice.billingDetails.taxId}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mt-6">
             <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/80">
               Line items
@@ -233,6 +262,12 @@ export function InvoicesPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <RouteLink
+            to="/profile"
+            className="inline-flex min-h-10 items-center whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45"
+          >
+            Profile
+          </RouteLink>
           <RouteLink
             to="/account/security"
             className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45"
