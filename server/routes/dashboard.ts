@@ -1024,7 +1024,7 @@ dashboardRouter.get("/announcements/:slugOrId", async (req, res) => {
 
 // ---------- STAFF MANAGEMENT ROUTES (Strictly staff + MFA) ----------
 
-const staffGuard = [requireOnboardingComplete, requireRole("support", "admin", "owner")] as const
+const staffGuard = [requireOnboardingComplete, requireRole("owner")] as const
 
 dashboardRouter.get("/staff/quotes", ...staffGuard, async (req, res) => {
   const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>, 20, 50)

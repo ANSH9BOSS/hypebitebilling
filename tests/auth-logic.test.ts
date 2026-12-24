@@ -38,20 +38,20 @@ describe("roles & RBAC helpers", () => {
     expect(normalizeRole(null)).toBe("customer")
   })
 
-  it("identifies staff roles correctly", () => {
+  it("identifies owner role strictly (legacy roles map to customer)", () => {
     expect(isStaffRole("customer")).toBe(false)
-    expect(isStaffRole("support")).toBe(true)
-    expect(isStaffRole("admin")).toBe(true)
+    expect(isStaffRole("support")).toBe(false)
+    expect(isStaffRole("admin")).toBe(false)
     expect(isStaffRole("owner")).toBe(true)
   })
 
-  it("enforces role hierarchy", () => {
-    expect(hasRoleAtLeast("customer", "support")).toBe(false)
-    expect(hasRoleAtLeast("support", "support")).toBe(true)
-    expect(hasRoleAtLeast("admin", "support")).toBe(true)
-    expect(hasRoleAtLeast("owner", "admin")).toBe(true)
-    expect(hasAnyRole("admin", ["admin", "owner"])).toBe(true)
-    expect(hasAnyRole("support", ["admin", "owner"])).toBe(false)
+  it("enforces two-role hierarchy (customer < owner)", () => {
+    expect(hasRoleAtLeast("customer", "owner")).toBe(false)
+    expect(hasRoleAtLeast("owner", "customer")).toBe(true)
+    expect(hasRoleAtLeast("owner", "owner")).toBe(true)
+    expect(hasAnyRole("owner", ["owner"])).toBe(true)
+    expect(hasAnyRole("admin", ["owner"])).toBe(false)
+    expect(hasAnyRole("support", ["owner"])).toBe(false)
   })
 })
 

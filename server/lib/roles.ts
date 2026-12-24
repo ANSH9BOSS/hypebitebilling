@@ -1,29 +1,33 @@
-export const ROLES = ["customer", "support", "admin", "owner"] as const
+export const ROLES = ["customer", "owner"] as const
 export type UserRole = (typeof ROLES)[number]
 
 const ROLE_RANK: Record<UserRole, number> = {
   customer: 0,
-  support: 1,
-  admin: 2,
-  owner: 3,
+  owner: 1,
 }
 
+/**
+ * Two-role security model: ONLY "owner" grants administrative privilege.
+ * Legacy role strings ("support", "admin", "staff") never auto-promote to "owner".
+ */
 export function normalizeRole(value: unknown): UserRole {
-  if (typeof value === "string" && (ROLES as readonly string[]).includes(value)) {
-    return value as UserRole
-  }
-  return "customer"
+  return value === "owner" ? "owner" : "customer"
 }
 
+export function isOwnerRole(role: unknown): boolean {
+  return normalizeRole(role) === "owner"
+}
+
+/** Kept as alias for Owner-level checks across existing middleware/views. */
 export function isStaffRole(role: unknown): boolean {
-  const r = normalizeRole(role)
-  return r === "support" || r === "admin" || r === "owner"
+  return isOwnerRole(role)
 }
 
 export function hasRoleAtLeast(role: unknown, minimum: UserRole): boolean {
   return ROLE_RANK[normalizeRole(role)] >= ROLE_RANK[minimum]
 }
 
-export function hasAnyRole(role: unknown, allowed: readonly UserRole[]): boolean {
-  return allowed.includes(normalizeRole(role))
+export function hasAnyRole(role: unknown, allowed: readonly string[]): boolean {
+  const normalized = normalizeRole(role)
+  return allowed.includes(normalized)
 }

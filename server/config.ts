@@ -51,6 +51,16 @@ const envSchema = z.object({
   CASHFREE_CLIENT_SECRET: z.string().optional(),
   CASHFREE_API_VERSION: z.string().default("2025-01-01"),
   CASHFREE_LIVE_ENABLED: booleanEnv,
+  // Cashfree Subscriptions auto-debit safety latch (off until sandbox mandate tests + merchant approval)
+  CASHFREE_AUTODEBIT_ENABLED: booleanEnv,
+
+  // Pterodactyl Application API (server-side only; never exposed to browser)
+  PTERODACTYL_PANEL_URL: z.string().optional(),
+  PTERODACTYL_APP_KEY: z.string().optional(),
+  PROVISIONING_ENABLED: booleanEnv,
+
+  // Renewal scheduler tuning
+  RENEWAL_GRACE_HOURS: z.coerce.number().int().min(1).max(720).default(72),
 
   // Worker tuning
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2000),

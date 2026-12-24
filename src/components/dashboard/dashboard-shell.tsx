@@ -104,8 +104,8 @@ export function DashboardShell({
   const accountItems: NavItem[] = [
     { label: "Profile", to: "/profile", icon: User, match: (p) => p === "/profile" },
     { label: "Security", to: "/account/security", icon: Shield, match: (p) => p === "/account/security" },
-    ...(user?.isStaff || user?.role === "staff" || user?.role === "support" || user?.role === "admin" || user?.role === "owner"
-      ? [{ label: "Staff Console", to: "/staff", icon: ShieldAlert, match: (p: string) => p.startsWith("/staff") }]
+    ...(user?.role === "owner" || user?.isStaff
+      ? [{ label: "Owner Console", to: "/owner", icon: ShieldAlert, match: (p: string) => p.startsWith("/owner") || p.startsWith("/staff") }]
       : []),
   ]
 

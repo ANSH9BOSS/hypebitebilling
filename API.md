@@ -100,7 +100,28 @@ Avatar upload is **not** exposed in Profile Settings; avatars are synced read-on
 - **Webhook URL:** `https://billing.hypebite.host/api/webhooks/cashfree`
 - **Return URL:** `https://billing.hypebite.host/invoices/{invoiceId}?payment_return=1&order_id={order_id}`
 - **Safety Latch:** `CASHFREE_ENV=sandbox` by default. Production requires both `CASHFREE_ENV=production` and `CASHFREE_LIVE_ENABLED=true`.
-- **Provisioning:** Server provisioning remains disabled in this milestone.
+- **Provisioning:** Server provisioning runs only when `PROVISIONING_ENABLED=true`.
+
+## Two-Role Model & Owner Console (`/api/owner/*`)
+
+Application roles are strictly **`customer`** and **`owner`**. Legacy role strings (`support`, `admin`, `staff`) never auto-promote to `owner`. Every `/api/owner/*` route requires verified email, linked Discord, **Owner role**, and **MFA verification** (`403 OWNER_REQUIRED` otherwise). Destructive actions require recent reauthentication and protect the last active Owner (`409 LAST_OWNER_PROTECTED`).
+
+| Method | Path | Auth | Notes |
+| --- | --- | --- | --- |
+| `GET` | `/api/storefront/content` | Public | Published hero/banner storefront version (or `null` for built-in default). |
+| `GET` | `/api/storefront/availability` | Public | Paused sales rules (location/product/plan). |
+| `POST` | `/api/coupons/validate` | Public/Session | Validates coupon against authoritative server pricing without consuming. |
+| `POST` | `/api/services/:serviceId/renewal` | Session | Updates customer renewal preference (`manual` vs `autopay`; auto-debit gated by `CASHFREE_AUTODEBIT_ENABLED`). |
+| `GET/POST` | `/api/services/claims` | Onboarding Complete | Submit existing Pterodactyl server claim (verified-email check; never collects passwords; duplicate claims blocked `409`). |
+| `GET/POST` | `/api/owner/storefront`, `/draft`, `/:id/publish`, `/:id/rollback` | Owner + MFA | Versioned storefront CMS with publish & rollback. |
+| `GET/POST` | `/api/owner/catalog`, `/catalog/plans` | Owner + MFA | Dynamic plans (price changes require explicit `renewalPricingPolicy`). |
+| `GET/PUT` | `/api/owner/availability` | Owner + MFA | Pause/enable new sales per location, product, or plan without touching live services. |
+| `GET` | `/api/owner/activity` | Owner + MFA | Paginated, filtered, redacted audit logs with `actor_user_id`, `target_id`, `reason`. |
+| `GET/POST/PATCH` | `/api/owner/accounts`, `/invite`, `/:id/revoke-sessions`, `/:id/suspend`, `/:id/restore`, `/:id/role` | Owner + MFA | Invitations (email-only setup link), session revocation, suspension, last-owner-protected role edits. |
+| `GET` | `/api/owner/payments` | Owner + MFA | Cashfree mode, safety latches, orders, payments, webhooks, flagged double-payments. |
+| `GET/POST` | `/api/owner/integrations`, `/test-email`, `/test-discord` | Owner + MFA | Masked credential status, exact VPS env var names, queue metrics, rate-limited test sends. |
+| `GET/PUT/POST` | `/api/owner/provisioning`, `/pterodactyl/inventory`, `/mappings`, `/grants`, `/jobs/:id/retry`, `/services/:id/{suspend,restore}`, `/claims/:id/review` | Owner + MFA | Live Pterodactyl egg/node validation, complimentary grants (no fake paid invoice), claim review, suspend/restore. |
+| `GET/POST/PATCH` | `/api/owner/coupons`, `/:id` | Owner + MFA | Fixed INR & percentage coupons with atomic reservations and limits. |
 
 ## Security Controls
 

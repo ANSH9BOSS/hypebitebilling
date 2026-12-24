@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from "express"
 import { getSessionFromRequest, type AuthenticatedContext } from "../auth.ts"
 import { config } from "../config.ts"
-import { hasAnyRole, isStaffRole, type UserRole } from "../lib/roles.ts"
+import { hasAnyRole, isOwnerRole, isStaffRole, type UserRole } from "../lib/roles.ts"
+import { getPool } from "../db/pool.ts"
 
 declare global {
   namespace Express {
@@ -90,6 +91,34 @@ export function requireRole(...allowedRoles: UserRole[]) {
     }
     next()
   }
+}
+
+export function requireOwner(req: Request, res: Response, next: NextFunction): void {
+  if (!req.authCtx) {
+    res.status(401).json({ error: "Authentication required.", code: "UNAUTHENTICATED" })
+    return
+  }
+  if (!isOwnerRole(req.authCtx.user.role)) {
+    res.status(403).json({
+      error: "Owner access required.",
+      code: "OWNER_REQUIRED",
+    })
+    return
+  }
+  next()
+}
+
+export async function rejectIfSuspended(req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (!req.authCtx) return next()
+  const { rows } = await getPool().query<{ suspended_at: Date | null }>(
+    `SELECT "suspended_at" FROM "user" WHERE "id" = $1 LIMIT 1`,
+    [req.authCtx.user.id]
+  )
+  if (rows[0]?.suspended_at) {
+    res.status(403).json({ error: "This account is suspended. Contact support.", code: "ACCOUNT_SUSPENDED" })
+    return
+  }
+  next()
 }
 
 export function isSessionRecent(ctx: AuthenticatedContext): boolean {

@@ -79,6 +79,9 @@ export function getUserAgent(req: { headers: Record<string, string | string[] | 
 
 export async function recordAuditLog(params: {
   userId?: string | null
+  actorUserId?: string | null
+  targetId?: string | null
+  reason?: string | null
   eventType: string
   requestId?: string | null
   ipAddress?: string | null
@@ -88,18 +91,21 @@ export async function recordAuditLog(params: {
   try {
     const safeMeta: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(params.metadata ?? {})) {
-      if (/password|token|secret|authorization|cookie|reseturl|reset_url/i.test(k)) {
+      if (/password|token|secret|authorization|cookie|reseturl|reset_url|key|signature/i.test(k)) {
         safeMeta[k] = "[REDACTED]"
       } else {
         safeMeta[k] = v
       }
     }
     await getPool().query(
-      `INSERT INTO "security_audit_logs" ("id", "user_id", "event_type", "request_id", "ip_address", "user_agent", "metadata")
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      `INSERT INTO "security_audit_logs" ("id", "user_id", "actor_user_id", "target_id", "reason", "event_type", "request_id", "ip_address", "user_agent", "metadata")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
       [
         generateId(),
-        params.userId ?? null,
+        params.userId ?? params.actorUserId ?? null,
+        params.actorUserId ?? params.userId ?? null,
+        params.targetId ?? null,
+        params.reason ?? null,
         params.eventType,
         params.requestId ?? null,
         params.ipAddress ?? null,

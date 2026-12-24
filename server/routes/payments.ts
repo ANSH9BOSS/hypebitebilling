@@ -2,6 +2,7 @@ import crypto from "node:crypto"
 import { Router, type Request, type Response } from "express"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { addBillingCycle } from "../jobs/renewal-scheduler.ts"
 import {
   createCashfreeOrder,
   fetchCashfreeOrderPayments,
@@ -256,7 +257,57 @@ export async function applyVerifiedCashfreePayment(input: {
         )
       }
 
-      // Server provisioning intentionally remains disabled in this milestone.
+      // Consume any reserved coupon tied to this invoice atomically
+      await client.query(
+        `UPDATE "coupon_redemptions" SET "status" = 'consumed' WHERE "invoice_id" = $1 AND "status" = 'reserved'`,
+        [inv.id]
+      )
+
+      // Advance service renewal term & clear grace period on verified renewal payment
+      const { rows: invMeta } = await client.query<{
+        invoice_kind: string
+        service_id: string | null
+      }>(`SELECT "invoice_kind", "service_id" FROM "invoices" WHERE "id" = $1 LIMIT 1`, [inv.id])
+      if (invMeta[0]?.invoice_kind === "renewal" && invMeta[0].service_id) {
+        const { rows: svcRows } = await client.query<{
+          id: string
+          billing_cycle: string | null
+          renewal_at: Date | null
+          status: string
+          pterodactyl_server_id: number | null
+          plan_id: string
+          location: string
+        }>(`SELECT "id","billing_cycle","renewal_at","status","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
+          invMeta[0].service_id,
+        ])
+        const svc = svcRows[0]
+        if (svc) {
+          const baseDate = svc.renewal_at && new Date(svc.renewal_at) > new Date() ? new Date(svc.renewal_at) : new Date()
+          const nextRenewal = addBillingCycle(baseDate, svc.billing_cycle)
+          await client.query(
+            `UPDATE "services" SET "renewal_at" = $2, "grace_until" = NULL, "status" = 'active', "updated_at" = now() WHERE "id" = $1`,
+            [svc.id, nextRenewal]
+          )
+          if (svc.status === "suspended" && svc.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
+            await client.query(
+              `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
+               VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')
+               ON CONFLICT ("external_id") DO NOTHING`,
+              [generateId(), inv.id, svc.id, inv.user_id, `unsuspend-${inv.id}`, svc.plan_id, svc.location, svc.pterodactyl_server_id]
+            )
+          }
+        }
+      } else if (config.PROVISIONING_ENABLED) {
+        // One idempotent provisioning job per paid invoice item (only when PROVISIONING_ENABLED=true)
+        await client.query(
+          `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","external_id","plan_id","location","status")
+           VALUES ($1,$2,$3,'provision',$4,$5,$6,'pending')
+           ON CONFLICT ("external_id") DO NOTHING`,
+          [generateId(), inv.id, inv.user_id, `hb-inv-${inv.id}`, inv.plan_name, inv.location]
+        )
+      }
+
+      // Server provisioning runs only when PROVISIONING_ENABLED=true.
       return { outcome: "paid" as const, invoiceId: inv.id, invoiceStatus: "paid" }
     }
 

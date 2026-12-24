@@ -21,6 +21,7 @@ import { QuotesView } from "./components/dashboard/quotes-view"
 import { ServicesView } from "./components/dashboard/services-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
 import { TicketsView } from "./components/dashboard/tickets-view"
+import { OwnerConsoleView } from "./components/owner/owner-console"
 import { apiJson, sanitizeNextPath, type MeResponse, type PendingDiscordPayload } from "./lib/auth-client"
 import { Footer } from "./components/layout/footer"
 import { Navbar } from "./components/layout/navbar"
@@ -317,6 +318,16 @@ export default function App() {
           onNavigate={(to) => navigate(to)}
           onRefreshMe={refreshAuthState}
           onSignOut={handleSignOut}
+        />
+      )
+    }
+
+    if (!storefrontApi.isPreviewMode && (pathname === "/owner" || pathname === "/owner/console")) {
+      return (
+        <OwnerConsoleView
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
         />
       )
     }

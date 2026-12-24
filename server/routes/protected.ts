@@ -37,7 +37,7 @@ protectedRouter.get("/billing/checkout-preview", requireOnboardingComplete, (req
 protectedRouter.get(
   "/staff/overview",
   requireOnboardingComplete,
-  requireRole("support", "admin", "owner"),
+  requireRole("owner"),
   async (_req, res) => {
     const { rows: counts } = await getPool().query<{
       total_users: string
@@ -60,7 +60,7 @@ protectedRouter.get(
 protectedRouter.get(
   "/admin/audit-logs",
   requireOnboardingComplete,
-  requireRole("admin", "owner"),
+  requireRole("owner"),
   async (_req, res) => {
     const { rows } = await getPool().query(
       `SELECT l."id", l."event_type", l."ip_address", l."metadata", l."created_at", u."email"

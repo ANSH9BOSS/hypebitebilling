@@ -939,7 +939,7 @@ apiV1Router.get("/services/:serviceId", requireAuth, async (req, res) => {
 apiV1Router.get(
   "/staff/invoices",
   requireOnboardingComplete,
-  requireRole("support", "admin", "owner"),
+  requireRole("owner"),
   async (req, res) => {
     const ctx = req.authCtx!
     const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>, 20, 50)

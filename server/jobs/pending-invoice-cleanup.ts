@@ -27,9 +27,13 @@ export async function cleanupExpiredPendingInvoices(
       `SELECT i."id", i."invoice_number"
        FROM "invoices" i
        WHERE i."status" = 'awaiting_payment'
+         AND COALESCE(i."invoice_kind", 'checkout') = 'checkout'
          AND i."created_at" < now() - ($1::int * interval '1 minute')
          AND NOT EXISTS (SELECT 1 FROM "payments" p WHERE p."invoice_id" = i."id")
-         AND NOT EXISTS (SELECT 1 FROM "payment_orders" po WHERE po."invoice_id" = i."id" AND po."status" = 'paid')
+         AND NOT EXISTS (
+           SELECT 1 FROM "payment_orders" po
+           WHERE po."invoice_id" = i."id" AND po."status" IN ('created', 'active', 'paid')
+         )
          AND NOT EXISTS (
            SELECT 1 FROM "services" s
            WHERE s."invoice_id" = i."id" AND s."status" IN ('provisioning', 'active', 'suspended')
