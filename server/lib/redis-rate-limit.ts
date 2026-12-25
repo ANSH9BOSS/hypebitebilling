@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express"
+import { config } from "../config.ts"
 import { getPool } from "../db/pool.ts"
 import { getRedisClient } from "./redis-cache.ts"
 import { getClientIp } from "./security.ts"
@@ -37,8 +38,11 @@ export function distributedRateLimit(rule: RateLimitRule) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const ip = getClientIp(req) ?? "unknown"
     const accountId = rule.byAccount && req.authCtx?.user?.id ? `:u:${req.authCtx.user.id}` : ""
-    const bucketKey = `rl:${rule.name}:${ip}${accountId}`
-    const cooldownKey = `rl:cool:${rule.name}:${ip}${accountId}`
+    const prefix = (config.REDIS_KEY_PREFIX || "hb:cache:").endsWith(":")
+      ? (config.REDIS_KEY_PREFIX || "hb:cache:")
+      : `${config.REDIS_KEY_PREFIX}:`
+    const bucketKey = `${prefix}rl:${rule.name}:${ip}${accountId}`
+    const cooldownKey = `${prefix}rl:cool:${rule.name}:${ip}${accountId}`
 
     const redis = getRedisClient()
     if (redis && redis.status === "ready") {
