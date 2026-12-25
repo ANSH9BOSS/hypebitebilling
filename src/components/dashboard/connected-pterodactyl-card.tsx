@@ -1,5 +1,7 @@
 import {
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   KeyRound,
   Link2,
@@ -64,6 +66,14 @@ export function ConnectedPterodactylCard({ onSynced }: { onSynced?: () => void }
   const [linkCode, setLinkCode] = React.useState("")
   const [importIdent, setImportIdent] = React.useState("")
   const [importNotes, setImportNotes] = React.useState("")
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
+
+  const copyValue = (key: string, value: string) => {
+    void navigator.clipboard?.writeText(value).then(() => {
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600)
+    })
+  }
 
   const load = React.useCallback(async () => {
     setLoading(true)
@@ -240,6 +250,67 @@ export function ConnectedPterodactylCard({ onSynced }: { onSynced?: () => void }
           </button>
         </div>
       </div>
+
+      {data.linked && data.account && (
+        <div className="grid gap-2.5 rounded-xl border border-border bg-background p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Panel Email</p>
+              <p className="mt-0.5 truncate font-mono text-[12px] font-medium text-foreground">{data.account.pterodactyl_email}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyValue("email", data.account!.pterodactyl_email)}
+              aria-label="Copy panel email"
+              className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-surface-subtle hover:text-foreground"
+            >
+              {copiedKey === "email" ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Panel Username</p>
+              <p className="mt-0.5 truncate font-mono text-[12px] font-medium text-foreground">{data.account.pterodactyl_username}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyValue("username", data.account!.pterodactyl_username)}
+              aria-label="Copy panel username"
+              className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-surface-subtle hover:text-foreground"
+            >
+              {copiedKey === "username" ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Panel URL</p>
+              <p className="mt-0.5 truncate font-mono text-[12px] font-medium text-foreground">{data.panelUrl.replace(/^https?:\/\//, "")}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyValue("url", data.panelUrl)}
+              aria-label="Copy panel URL"
+              className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-surface-subtle hover:text-foreground"
+            >
+              {copiedKey === "url" ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Password</p>
+              <p className="mt-0.5 truncate text-[11px] text-muted-foreground">Encrypted · not stored</p>
+            </div>
+            <a
+              href={data.resetPasswordUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 rounded-md border border-border bg-surface-subtle px-2 py-1 text-[10px] font-semibold text-foreground hover:border-silver/45"
+            >
+              Set / Reset
+            </a>
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div

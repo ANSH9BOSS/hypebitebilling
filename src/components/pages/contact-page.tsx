@@ -1,4 +1,4 @@
-import { ArrowUpRight, CheckCircle2, Mail, Send, ShieldCheck } from "lucide-react"
+import { ArrowUpRight, CheckCircle2, ChevronDown, Mail, Send, ShieldCheck } from "lucide-react"
 import * as React from "react"
 import { usePublicLive } from "../../hooks/use-public-live"
 import { apiJson } from "../../lib/auth-client"
@@ -277,17 +277,20 @@ export function ContactPage() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="block space-y-1.5 text-xs">
                     <span className="font-medium text-foreground">Department</span>
-                    <select
-                      value={department}
-                      onChange={(e) => setDepartment(e.target.value as typeof department)}
-                      className="block h-10 w-full rounded-xl border border-border bg-background px-3.5 py-2 text-sm leading-5 text-foreground focus:border-silver focus:outline-none"
-                    >
-                      <option value="support">Technical Support</option>
-                      <option value="billing">Billing &amp; Invoices</option>
-                      <option value="general">General Enquiries</option>
-                      <option value="abuse">Abuse Reports</option>
-                      <option value="partnerships">Partnerships</option>
-                    </select>
+                    <div className="relative">
+                      <select
+                        value={department}
+                        onChange={(e) => setDepartment(e.target.value as typeof department)}
+                        className="h-10 w-full appearance-none rounded-xl border border-border bg-background px-3.5 pr-9 text-sm text-foreground focus:border-silver focus:outline-none"
+                      >
+                        <option value="support">Technical Support</option>
+                        <option value="billing">Billing &amp; Invoices</option>
+                        <option value="general">General Enquiries</option>
+                        <option value="abuse">Abuse Reports</option>
+                        <option value="partnerships">Partnerships</option>
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    </div>
                   </label>
                   <label className="block space-y-1.5 text-xs">
                     <span className="font-medium text-foreground">Subject</span>
