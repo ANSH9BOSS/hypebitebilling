@@ -8,7 +8,12 @@ import helmet from "helmet"
 import { auth } from "./auth.ts"
 import { config } from "./config.ts"
 import { getPool } from "./db/pool.ts"
-import { attachRequestId, csrfOriginGuard, noStoreApiCache, pgRateLimit, redactSensitive } from "./middleware/security.ts"
+import { normalizeRouteTemplate, recordHttpMetric } from "./lib/apm.ts"
+import { classifyError, logger } from "./lib/logger.ts"
+import { distributedRateLimit } from "./lib/redis-rate-limit.ts"
+import { buildTraceparent, createTraceContext, recordSpan, runWithTrace } from "./lib/tracing.ts"
+import { attachRequestId, csrfOriginGuard, noStoreApiCache, redactSensitive } from "./middleware/security.ts"
+import { rbacAdminRouter } from "./routes/rbac.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { adminRouter } from "./routes/admin.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
@@ -59,6 +64,57 @@ export function createApp() {
   app.disable("x-powered-by")
 
   app.use(attachRequestId)
+
+  // Distributed trace propagation + Pino structured JSON logging + real-time P95 APM
+  app.use((req, res, next) => {
+    const traceCtx = createTraceContext({
+      traceparent: req.headers["traceparent"],
+      correlationId: req.headers["x-correlation-id"],
+      requestId: req.requestId,
+    })
+    res.setHeader("traceparent", buildTraceparent(traceCtx.traceId, traceCtx.spanId))
+    res.setHeader("X-Correlation-Id", traceCtx.correlationId)
+    const startedAtIso = new Date().toISOString()
+    const startPerf = performance.now()
+
+    runWithTrace(traceCtx, () => {
+      res.on("finish", () => {
+        const durationMs = Math.round((performance.now() - startPerf) * 100) / 100
+        const route = normalizeRouteTemplate(req.originalUrl || req.path)
+        const cacheStatus = String(res.getHeader("x-cache") || "")
+        if (req.originalUrl.startsWith("/api/")) {
+          recordHttpMetric({ method: req.method, route, status: res.statusCode, durationMs, cacheStatus })
+          recordSpan({
+            traceId: traceCtx.traceId,
+            spanId: traceCtx.spanId,
+            correlationId: traceCtx.correlationId,
+            service: "hypebite-billing",
+            name: `${req.method} ${route}`,
+            kind: "http",
+            startedAt: startedAtIso,
+            durationMs,
+            status: res.statusCode >= 500 ? "error" : "ok",
+            meta: { status: res.statusCode, ...(cacheStatus ? { cache: cacheStatus } : {}) },
+          })
+          if (req.originalUrl !== "/api/health") {
+            const logFn = res.statusCode >= 500 ? logger.error.bind(logger) : res.statusCode >= 400 ? logger.warn.bind(logger) : logger.info.bind(logger)
+            logFn({
+              event: "http.request",
+              requestId: req.requestId,
+              traceId: traceCtx.traceId,
+              spanId: traceCtx.spanId,
+              method: req.method,
+              route,
+              status: res.statusCode,
+              durationMs,
+              ...(cacheStatus ? { cache: cacheStatus } : {}),
+            })
+          }
+        }
+      })
+      next()
+    })
+  })
 
   app.use(
     helmet({
@@ -127,24 +183,32 @@ export function createApp() {
     res.status(dbOk ? 200 : 503).json({ ok: dbOk })
   })
 
-  // Multi-process PostgreSQL-backed general API rate limiter
-  app.use("/api", pgRateLimit({ name: "api_global", windowSeconds: 60, max: 180 }))
+  // Distributed Redis-backed general API rate limiter (with PostgreSQL fallback)
+  app.use(
+    "/api",
+    distributedRateLimit({
+      name: "api_global",
+      windowSeconds: 60,
+      max: 180,
+      progressiveDelayMs: 50,
+    })
+  )
 
   // Custom endpoints mounted BEFORE Better Auth catch-all
   app.get("/api/auth/me", getMeHandler)
   app.get(
     "/api/auth/callback/discord",
-    pgRateLimit({ name: "discord_callback", windowSeconds: 60, max: 30 }),
+    distributedRateLimit({ name: "discord_callback", windowSeconds: 60, max: 30 }),
     discordCallbackHandler
   )
   app.use("/api/auth/discord", express.json({ limit: "32kb" }), discordRouter)
-  app.use("/api/auth/otp", express.json({ limit: "16kb" }), emailOtpRouter)
+  app.use("/api/auth/otp", express.json({ limit: "16kb" }), distributedRateLimit({ name: "otp", windowSeconds: 60, max: 15, cooldownSeconds: 60 }), emailOtpRouter)
 
   // Raw-body provider webhook MUST be mounted BEFORE global express.json()
   app.post(
     "/api/webhooks/cashfree",
     express.raw({ type: "application/json", limit: "256kb" }),
-    pgRateLimit({ name: "cashfree_webhook", windowSeconds: 60, max: 120 }),
+    distributedRateLimit({ name: "cashfree_webhook", windowSeconds: 60, max: 240 }),
     cashfreeWebhookHandler
   )
 
@@ -177,6 +241,7 @@ export function createApp() {
   app.use("/api/admin/modifications", modificationsAdminRouter)
   app.use("/api/admin/kb", kbAdminRouter)
   app.use("/api/admin/referrals", referralsAdminRouter)
+  app.use("/api/admin", rbacAdminRouter)
   app.use("/api/admin", opsReadinessRouter)
   app.use("/api/admin", launchAdminRouter)
   app.use("/api", launchPublicRouter)
@@ -248,7 +313,12 @@ export function createApp() {
       res.status(400).json({ error: "Invalid JSON payload.", code: "INVALID_JSON", requestId: req.requestId })
       return
     }
-    console.error("[server] Unhandled error:", req.requestId, redactSensitive(err.message))
+    logger.error({
+      event: "http.unhandled_error",
+      requestId: req.requestId,
+      errorCategory: classifyError(err),
+      message: redactSensitive(err.message),
+    })
     if (!res.headersSent) {
       res.status(500).json({ error: "Internal server error.", code: "INTERNAL_ERROR", requestId: req.requestId })
     }

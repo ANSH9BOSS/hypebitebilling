@@ -1,5 +1,6 @@
 import pg from "pg"
 import { config } from "../config.ts"
+import { recordSubMetric } from "../lib/apm.ts"
 
 const { Pool } = pg
 
@@ -13,7 +14,20 @@ export function getPool(): pg.Pool {
       ssl: config.DATABASE_SSL ? { rejectUnauthorized: true } : undefined,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
+      statement_timeout: Number(process.env.DB_STATEMENT_TIMEOUT_MS || 15_000),
+      query_timeout: Number(process.env.DB_QUERY_TIMEOUT_MS || 15_000),
     })
+    const origQuery = poolInstance.query.bind(poolInstance) as (...args: unknown[]) => unknown
+    ;(poolInstance as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
+      const start = performance.now()
+      const res = origQuery(...args)
+      if (res && typeof (res as Promise<unknown>).finally === "function") {
+        return (res as Promise<unknown>).finally(() => {
+          recordSubMetric("db", performance.now() - start)
+        })
+      }
+      return res
+    }
     poolInstance.on("error", (err) => {
       console.error("[db] Unexpected idle client error:", err.message)
     })

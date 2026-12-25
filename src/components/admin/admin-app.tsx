@@ -83,6 +83,7 @@ import {
 } from "./ops-views"
 import { AdminBackupsView, AdminReconciliationPanel } from "./ops-readiness-views"
 import { AdminBetaView, AdminLaunchControlView, AdminMonitoringView } from "./launch-ops-views"
+import { AdminPerformanceView, AdminRbacView } from "./security-rbac-apm-views"
 
 interface NavItem {
   label: string
@@ -208,6 +209,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Security",
     items: [
       { label: "Security", to: "/admin/security", icon: Lock },
+      { label: "RBAC & Roles", to: "/admin/rbac", icon: Shield },
       { label: "Sessions", to: "/admin/sessions", icon: KeyRound },
       { label: "Audit Logs", to: "/admin/logs", icon: FileText },
       { label: "Live Log SSE", to: "/admin/logs/live", icon: Activity },
@@ -221,6 +223,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Automation", to: "/admin/automation", icon: RefreshCw },
       { label: "Backups", to: "/admin/backups", icon: Database },
       { label: "Monitoring", to: "/admin/monitoring", icon: Activity },
+      { label: "Performance (P95)", to: "/admin/performance", icon: BarChart3 },
       { label: "Private Beta", to: "/admin/beta", icon: Shield },
       { label: "Launch Control", to: "/admin/launch", icon: Shield },
       { label: "System Health", to: "/admin/settings", icon: HeartPulse },
@@ -867,6 +870,10 @@ export default function AdminApp({
             <AdminBackupsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/monitoring" ? (
             <AdminMonitoringView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/rbac" ? (
+            <AdminRbacView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/performance" ? (
+            <AdminPerformanceView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/beta" ? (
             <AdminBetaView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/launch" ? (

@@ -5,6 +5,7 @@ import { twoFactor } from "better-auth/plugins"
 import type { Request, Response } from "express"
 import { config } from "./config.ts"
 import { getPool } from "./db/pool.ts"
+import { hashPasswordArgon2id, needsPasswordRehash, verifyPasswordWithMigration } from "./lib/password.ts"
 import { normalizeRole, type UserRole } from "./lib/roles.ts"
 import { generateId, randomToken, recordAuditLog } from "./lib/security.ts"
 import { enqueueNotification, enqueueSecurityEventAlert, enqueueSignInAlert } from "./notifications/outbox.ts"
@@ -160,6 +161,24 @@ export const auth = betterAuth({
     autoSignIn: true,
     minPasswordLength: 8,
     maxPasswordLength: 128,
+    password: {
+      hash: async (password) => hashPasswordArgon2id(password),
+      verify: async ({ hash, password }) => {
+        const ok = await verifyPasswordWithMigration(hash, password)
+        if (ok && needsPasswordRehash(hash)) {
+          // Transparently upgrade legacy scrypt or older-cost hashes to current OWASP Argon2id on login
+          void hashPasswordArgon2id(password)
+            .then((upgraded) =>
+              getPool().query(
+                `UPDATE "account" SET "password" = $1, "updatedAt" = now() WHERE "providerId" = 'credential' AND "password" = $2`,
+                [upgraded, hash]
+              )
+            )
+            .catch(() => undefined)
+        }
+        return ok
+      },
+    },
     resetPasswordTokenExpiresIn: config.PASSWORD_RESET_EXPIRES_IN_SECONDS,
     revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url, token }) => {

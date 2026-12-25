@@ -1,5 +1,6 @@
 import Redis from "ioredis"
 import { config } from "../config.ts"
+import { recordSubMetric } from "./apm.ts"
 
 export const CACHE_TTLS = {
   plans: 60 * 10, // 10 minutes
@@ -84,7 +85,8 @@ export function getRedisClient(): Redis | null {
 
   const instance = new Redis(config.REDIS_URL!, {
     lazyConnect: false,
-    enableReadyCheck: true,
+    // Disable INFO-based readyCheck so least-privilege ACL users without INFO permission connect cleanly with zero warnings
+    enableReadyCheck: false,
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
     connectTimeout: config.REDIS_CONNECT_TIMEOUT_MS,
@@ -122,8 +124,10 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
     if (config.redisCacheConfigured) metrics.fallbacks += 1
     return null
   }
+  const start = performance.now()
   try {
     const raw = await redis.get(fullKey(key))
+    recordSubMetric("redis", performance.now() - start)
     if (raw === null) {
       metrics.misses += 1
       return null
@@ -131,6 +135,7 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
     metrics.hits += 1
     return JSON.parse(raw) as T
   } catch (err) {
+    recordSubMetric("redis", performance.now() - start)
     metrics.fallbacks += 1
     recordError(err)
     return null
