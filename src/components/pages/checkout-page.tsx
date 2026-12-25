@@ -421,9 +421,9 @@ export function CheckoutPage({
         >
           <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-warning">
+              <div className={`inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] ${receipt.status === "paid" ? "text-success" : "text-warning"}`}>
                 <CheckCircle2 className="size-4" aria-hidden="true" />
-                <span>Awaiting payment</span>
+                <span>{receipt.status === "paid" ? (receipt.amountDuePaise === 0 ? "Paid — No payment required" : "Paid") : "Awaiting payment"}</span>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <h1 className="font-mono text-2xl font-semibold text-foreground sm:text-3xl tabular-nums">
@@ -432,7 +432,9 @@ export function CheckoutPage({
                 <CopyButton text={receipt.invoiceNumber} label="Copy" />
               </div>
               <p className="mt-1.5 text-sm text-foreground/90">
-                Invoice created. You can find it under Billing.
+                {receipt.status === "paid" && receipt.amountDuePaise === 0
+                  ? "Your total is ₹0 — payment was skipped and your order is confirmed for delivery."
+                  : "Invoice created. You can find it under Billing."}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 Location: {receipt.location}
@@ -440,7 +442,9 @@ export function CheckoutPage({
               </p>
             </div>
             <div className="text-left sm:text-right">
-              <div className="text-xs text-muted-foreground">Amount due</div>
+              <div className="text-xs text-muted-foreground">
+                {receipt.status === "paid" ? "Amount paid" : "Amount due"}
+              </div>
               <div className="mt-0.5 font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
                 {formatINR(receipt.amountDuePaise)}
               </div>
@@ -518,9 +522,22 @@ export function CheckoutPage({
           </div>
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
+            {receipt.status === "paid" && (
+              <RouteLink
+                to="/dashboard/services"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+              >
+                <span>Open my servers</span>
+                <ArrowRight className="size-4" aria-hidden="true" />
+              </RouteLink>
+            )}
             <RouteLink
               to={`/invoices/${receipt.id}`}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-5 text-sm ${
+                receipt.status === "paid"
+                  ? "border border-border bg-background font-medium text-foreground hover:border-silver/45"
+                  : "bg-primary font-semibold text-primary-foreground"
+              }`}
             >
               <span>Open invoice detail</span>
               <ArrowRight className="size-4" aria-hidden="true" />
@@ -1017,12 +1034,12 @@ export function CheckoutPage({
                   {submitting ? (
                     <>
                       <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                      <span>Issuing invoice...</span>
+                      <span>{quote.totalPaise === 0 ? "Completing free order..." : "Issuing invoice..."}</span>
                     </>
                   ) : authReady ? (
-                    <span>Create invoice</span>
+                    <span>{quote.totalPaise === 0 ? "Get server free (₹0)" : "Create invoice"}</span>
                   ) : (
-                    <span>Sign in &amp; create invoice</span>
+                    <span>{quote.totalPaise === 0 ? "Sign in & get server free" : "Sign in & create invoice"}</span>
                   )}
                 </button>
 

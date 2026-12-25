@@ -478,6 +478,42 @@ paymentsRouter.post(
       res.status(409).json({ error: "This invoice is not payable.", code: "INVOICE_NOT_PAYABLE" })
       return
     }
+    if (inv.amount_due_paise <= 0) {
+      // Never send order_amount <= 0 to Cashfree: settle free invoices directly and trigger fulfillment.
+      await withTransaction(async (client) => {
+        await client.query(
+          `UPDATE "invoices" SET "status" = 'paid', "status_label" = 'Paid (Free)', "paid_at" = now(), "updated_at" = now()
+           WHERE "id" = $1 AND "status" = 'awaiting_payment'`,
+          [inv.id]
+        )
+        await client.query(
+          `UPDATE "coupon_redemptions" SET "status" = 'consumed' WHERE "invoice_id" = $1 AND "status" = 'reserved'`,
+          [inv.id]
+        )
+        await client.query(
+          `INSERT INTO "payments" (
+             "id", "invoice_id", "user_id", "provider", "environment",
+             "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+             "flagged_for_review", "raw_summary_json", "paid_at"
+           ) VALUES ($1,$2,$3,'coupon',$4,$5,0,'INR','success','100% Coupon / Free',false,'{"zeroTotal":true}'::jsonb,now())
+           ON CONFLICT ("provider_payment_id") DO NOTHING`,
+          [generateId(), inv.id, inv.user_id, config.CASHFREE_ENV, `free-${inv.id}`]
+        )
+        if (config.PROVISIONING_ENABLED) {
+          await client.query(
+            `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","environment","external_id","plan_id","location","status")
+             VALUES ($1,$2,$3,'provision',$4,$5,$6,$7,'pending')
+             ON CONFLICT ("external_id") DO NOTHING`,
+            [generateId(), inv.id, inv.user_id, config.CASHFREE_ENV, `hb-inv-${inv.id}`, inv.plan_id ?? inv.plan_name, inv.location]
+          )
+        }
+      })
+      res.status(409).json({
+        error: "No payment required for a ₹0 invoice. It has been marked Paid.",
+        code: "ZERO_TOTAL_PAID",
+      })
+      return
+    }
 
     // Reuse an existing valid active order for double-clicks / retries
     const { rows: existingOrders } = await pool.query<PaymentOrderRow>(

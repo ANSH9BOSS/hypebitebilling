@@ -233,6 +233,41 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
     homepage_banner_text?: string
   } | null>(null)
 
+  const [liveMinPrices, setLiveMinPrices] = React.useState<{
+    bot?: number
+    game?: number
+    vps?: number
+    mcBudget?: number
+    mcStandard?: number
+    mcPremium?: number
+  }>({})
+
+  const loadLivePrices = React.useCallback(() => {
+    void fetch("/api/catalog/plans")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { items?: Array<{ product_kind: string; tier?: string | null; monthly_paise?: number | null }> } | null) => {
+        const items = d?.items ?? []
+        const minFor = (fn: (i: { product_kind: string; tier?: string | null; monthly_paise?: number | null }) => boolean) => {
+          const vals = items.filter(fn).map((i) => Number(i.monthly_paise)).filter((v) => Number.isFinite(v) && v > 0)
+          return vals.length ? Math.min(...vals) : undefined
+        }
+        setLiveMinPrices({
+          bot: minFor((i) => i.product_kind === "discord-bot"),
+          game: minFor((i) => i.product_kind === "game"),
+          vps: minFor((i) => i.product_kind === "vps"),
+          mcBudget: minFor((i) => i.product_kind === "minecraft" && i.tier === "budget"),
+          mcStandard: minFor((i) => i.product_kind === "minecraft" && i.tier === "standard"),
+          mcPremium: minFor((i) => i.product_kind === "minecraft" && i.tier === "premium"),
+        })
+      })
+      .catch(() => undefined)
+  }, [])
+
+  React.useEffect(() => {
+    loadLivePrices()
+  }, [loadLivePrices])
+  usePublicLive(["catalog"], loadLivePrices)
+
   const loadLiveHero = React.useCallback(() => {
     void fetch("/api/public/hero")
       .then((r) => (r.ok ? r.json() : null))
@@ -699,7 +734,13 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
                   >
                     <span>{tier.name}</span>
                     <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
-                      {formatINR(tier.ratePerGbMonthlyPaise * 2)}/mo
+                      {formatINR(
+                        (tier.id === "budget"
+                          ? liveMinPrices.mcBudget
+                          : tier.id === "standard"
+                            ? liveMinPrices.mcStandard
+                            : liveMinPrices.mcPremium) ?? tier.ratePerGbMonthlyPaise * 2
+                      )}/mo
                     </span>
                   </RouteLink>
                 ))}
@@ -750,7 +791,7 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
                 </p>
               </div>
               <div className="font-mono text-sm font-semibold text-foreground tabular-nums sm:col-span-5">
-                From {formatINR(Math.min(...DISCORD_BOT_PLANS.map((p) => p.monthlyPaise)))}/mo
+                From {formatINR(liveMinPrices.bot ?? Math.min(...DISCORD_BOT_PLANS.map((p) => p.monthlyPaise)))}/mo
               </div>
               <div className="sm:col-span-3 sm:text-right">
                 <RouteLink
@@ -774,7 +815,7 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
                 </p>
               </div>
               <div className="font-mono text-sm font-semibold text-foreground tabular-nums sm:col-span-5">
-                From {formatINR(Math.min(...GAME_CATALOG.map((g) => g.startingPaise)))}/mo
+                From {formatINR(liveMinPrices.game ?? Math.min(...GAME_CATALOG.map((g) => g.startingPaise)))}/mo
               </div>
               <div className="sm:col-span-3 sm:text-right">
                 <RouteLink
@@ -798,7 +839,7 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
                 </p>
               </div>
               <div className="font-mono text-sm font-semibold text-foreground tabular-nums sm:col-span-5">
-                From {formatINR(Math.min(...VPS_PLATFORMS.map((p) => p.startingPaise)))}/mo
+                From {formatINR(liveMinPrices.vps ?? Math.min(...VPS_PLATFORMS.map((p) => p.startingPaise)))}/mo
               </div>
               <div className="flex flex-wrap items-center gap-4 sm:col-span-3 sm:justify-end">
                 <RouteLink

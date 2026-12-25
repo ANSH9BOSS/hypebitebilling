@@ -467,6 +467,7 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
 
       const seqRes = await client.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
       const invoiceNumber = `HB-${seqRes.rows[0].num}`
+      const isZeroTotal = finalAmountDuePaise === 0
 
       const insertRes = await client.query<InvoiceRow>(
         `INSERT INTO "invoices" (
@@ -475,14 +476,14 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
            "product_kind", "plan_id", "plan_name",
            "selection_json", "line_items_json",
            "subtotal_paise", "taxes_paise", "fees_paise", "discount_paise", "amount_due_paise",
-           "coupon_code", "customer_email", "customer_name", "billing_snapshot_json", "due_at"
+           "coupon_code", "customer_email", "customer_name", "billing_snapshot_json", "due_at", "paid_at"
          ) VALUES (
            $1,$2,$3,$4,
-           'awaiting_payment','Awaiting payment','INR',$5,
+           $19,$20,'INR',$5,
            $6,$7,$8,
            $9::jsonb,$10::jsonb,
            $11,0,0,$12,$13,
-           $14,$15,$16,$17::jsonb,$18
+           $14,$15,$16,$17::jsonb,$18,$21
          ) RETURNING *`,
         [
           invoiceId,
@@ -503,6 +504,9 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
           ctx.user.name,
           JSON.stringify(profileSnapshot),
           dueAt,
+          isZeroTotal ? "paid" : "awaiting_payment",
+          isZeroTotal ? "Paid (Free)" : "Awaiting payment",
+          isZeroTotal ? new Date() : null,
         ]
       )
       createdRow = insertRes.rows[0]
@@ -514,67 +518,153 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
           invoiceId: createdRow.id,
           discountPaise: finalDiscountPaise,
         })
+        if (isZeroTotal) {
+          await client.query(
+            `UPDATE "coupon_redemptions" SET "status" = 'consumed' WHERE "id" = $1`,
+            [redemptionId]
+          )
+        }
         await client.query(
           `UPDATE "invoices" SET "coupon_redemption_id" = $2 WHERE "id" = $1`,
           [createdRow.id, redemptionId]
         )
       }
 
-      // Reserve capacity during checkout window using Owner-configured TTL
-      const autoSettings = await getAutomationSettings(client)
-      const ramGbForResv = Number((finalSelection as { ramGb?: number }).ramGb ?? 0)
-      if (ramGbForResv > 0 && autoSettings.checkoutCapacityReserveMinutes > 0) {
-        await reserveCheckoutCapacity(client, {
+      if (isZeroTotal) {
+        // ₹0 invoice skips payment gateway completely and delivers server directly
+        await client.query(
+          `INSERT INTO "payments" (
+             "id", "invoice_id", "user_id", "provider", "environment",
+             "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+             "flagged_for_review", "raw_summary_json", "paid_at"
+           ) VALUES ($1,$2,$3,'coupon',$4,$5,0,'INR','success','100% Coupon / Free',false,$6::jsonb,now())
+           ON CONFLICT ("provider_payment_id") DO NOTHING`,
+          [
+            generateId(),
+            createdRow.id,
+            ctx.user.id,
+            config.CASHFREE_ENV,
+            `free-${createdRow.id}`,
+            JSON.stringify({ zeroTotal: true, couponCode: appliedCouponCode }),
+          ]
+        )
+
+        if (config.PROVISIONING_ENABLED) {
+          await client.query(
+            `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","environment","external_id","plan_id","location","status")
+             VALUES ($1,$2,$3,'provision',$4,$5,$6,$7,'pending')
+             ON CONFLICT ("external_id") DO NOTHING`,
+            [
+              generateId(),
+              createdRow.id,
+              ctx.user.id,
+              config.CASHFREE_ENV,
+              `hb-inv-${createdRow.id}`,
+              createdRow.plan_id ?? createdRow.plan_name,
+              createdRow.location,
+            ]
+          )
+        }
+
+        const paidPayload = {
           invoiceId: createdRow.id,
-          userId: ctx.user.id,
-          locationNameOrSlug: createdRow.location,
-          memoryMb: ramGbForResv * 1024,
-          diskMb: Math.max(4096, ramGbForResv * 4096),
-          ttlMinutes: autoSettings.checkoutCapacityReserveMinutes,
-        })
-      }
+          invoiceNumber: createdRow.invoice_number,
+          amountPaise: 0,
+          amountInr: 0,
+          serviceName: computed.serviceSummary,
+          planName: computed.planName,
+          location: createdRow.location,
+          paymentMethod: appliedCouponCode ? `Coupon ${appliedCouponCode} (₹0)` : "Free order (₹0)",
+          paidAt: new Date().toISOString(),
+          invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(createdRow.id)}`,
+          customerName: ctx.user.name,
+        }
 
-      const notificationPayload = {
-        invoiceId: createdRow.id,
-        invoiceNumber: createdRow.invoice_number,
-        amountPaise: createdRow.amount_due_paise,
-        amountInr: createdRow.amount_due_paise / 100,
-        serviceName: computed.serviceSummary,
-        planName: computed.planName,
-        location: createdRow.location,
-        dueDate: dueAt.toISOString(),
-        invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(createdRow.id)}`,
-        customerName: ctx.user.name,
-      }
-
-      // Queue ONE Invoice Issued email + ONE Discord DM (with blocked-DM email fallback)
-      await enqueueNotification(
-        {
-          idempotencyKey: `billing:invoice_created:email:${createdRow.id}`,
-          domain: "billing",
-          eventType: "billing.invoice_created",
-          channel: "email",
-          recipientUserId: ctx.user.id,
-          recipientAddress: ctx.user.email,
-          payload: notificationPayload,
-        },
-        client
-      )
-
-      if (ctx.discord) {
         await enqueueNotification(
           {
-            idempotencyKey: `billing:invoice_created:discord:${createdRow.id}`,
+            idempotencyKey: `billing:invoice_paid:email:${createdRow.id}`,
+            domain: "billing",
+            eventType: "billing.invoice_paid",
+            channel: "email",
+            recipientUserId: ctx.user.id,
+            recipientAddress: ctx.user.email,
+            payload: paidPayload,
+          },
+          client
+        )
+
+        if (ctx.discord) {
+          await enqueueNotification(
+            {
+              idempotencyKey: `billing:invoice_paid:discord:${createdRow.id}`,
+              domain: "billing",
+              eventType: "billing.invoice_paid",
+              channel: "discord_dm",
+              recipientUserId: ctx.user.id,
+              recipientAddress: ctx.discord.discordUserId,
+              fallbackEmail: ctx.user.emailVerified ? ctx.user.email : null,
+              payload: paidPayload,
+            },
+            client
+          )
+        }
+      } else {
+        // Reserve capacity during checkout window using Owner-configured TTL
+        const autoSettings = await getAutomationSettings(client)
+        const ramGbForResv = Number((finalSelection as { ramGb?: number }).ramGb ?? 0)
+        if (ramGbForResv > 0 && autoSettings.checkoutCapacityReserveMinutes > 0) {
+          await reserveCheckoutCapacity(client, {
+            invoiceId: createdRow.id,
+            userId: ctx.user.id,
+            locationNameOrSlug: createdRow.location,
+            memoryMb: ramGbForResv * 1024,
+            diskMb: Math.max(4096, ramGbForResv * 4096),
+            ttlMinutes: autoSettings.checkoutCapacityReserveMinutes,
+          })
+        }
+
+        const notificationPayload = {
+          invoiceId: createdRow.id,
+          invoiceNumber: createdRow.invoice_number,
+          amountPaise: createdRow.amount_due_paise,
+          amountInr: createdRow.amount_due_paise / 100,
+          serviceName: computed.serviceSummary,
+          planName: computed.planName,
+          location: createdRow.location,
+          dueDate: dueAt.toISOString(),
+          invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(createdRow.id)}`,
+          customerName: ctx.user.name,
+        }
+
+        // Queue ONE Invoice Issued email + ONE Discord DM (with blocked-DM email fallback)
+        await enqueueNotification(
+          {
+            idempotencyKey: `billing:invoice_created:email:${createdRow.id}`,
             domain: "billing",
             eventType: "billing.invoice_created",
-            channel: "discord_dm",
+            channel: "email",
             recipientUserId: ctx.user.id,
-            recipientAddress: ctx.discord.discordUserId,
-            fallbackEmail: ctx.user.emailVerified ? ctx.user.email : null,
+            recipientAddress: ctx.user.email,
             payload: notificationPayload,
           },
           client
         )
+
+        if (ctx.discord) {
+          await enqueueNotification(
+            {
+              idempotencyKey: `billing:invoice_created:discord:${createdRow.id}`,
+              domain: "billing",
+              eventType: "billing.invoice_created",
+              channel: "discord_dm",
+              recipientUserId: ctx.user.id,
+              recipientAddress: ctx.discord.discordUserId,
+              fallbackEmail: ctx.user.emailVerified ? ctx.user.email : null,
+              payload: notificationPayload,
+            },
+            client
+          )
+        }
       }
     })
   } catch (err) {

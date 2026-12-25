@@ -246,9 +246,15 @@ export function PricingPage() {
                         const cpu = p.cpu_percent ? `${p.cpu_percent}% CPU` : null
                         const disk = p.storage_gb ? `${Number(p.storage_gb)} GB NVMe` : null
                         const extras = [
-                          typeof p.backups === "number" && p.backups > 0 ? `${p.backups} backups` : null,
-                          typeof p.databases === "number" && p.databases > 0 ? `${p.databases} DB` : null,
-                          typeof p.ports === "number" && p.ports > 0 ? `${p.ports} ports` : null,
+                          typeof p.backups === "number" && p.backups > 0
+                            ? `${p.backups} ${p.backups === 1 ? "backup" : "backups"}`
+                            : null,
+                          typeof p.databases === "number" && p.databases > 0
+                            ? `${p.databases} ${p.databases === 1 ? "database" : "databases"}`
+                            : null,
+                          typeof p.ports === "number" && p.ports > 0
+                            ? `${p.ports} ${p.ports === 1 ? "port" : "ports"}`
+                            : null,
                         ].filter(Boolean)
                         const specLine = [ram, cpu, disk].filter(Boolean).join(" · ") || "Custom spec"
                         return (

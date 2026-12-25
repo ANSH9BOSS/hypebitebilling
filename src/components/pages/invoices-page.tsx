@@ -222,7 +222,7 @@ export function InvoicesPage({
         <article className="rounded-2xl border border-border bg-card p-6 sm:p-8 print:border-0 print:bg-white print:text-black print:p-0">
           <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-warning">
+              <p className={`text-xs font-semibold uppercase tracking-[0.14em] ${invoice.status === "paid" ? "text-success" : "text-warning"}`}>
                 {invoice.statusLabel}
               </p>
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -242,7 +242,7 @@ export function InvoicesPage({
               <div className="mt-0.5 font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
                 {formatINR(invoice.amountDuePaise)}
               </div>
-              {invoice.status === "awaiting_payment" && payConfig?.enabled && (
+              {invoice.status === "awaiting_payment" && invoice.amountDuePaise > 0 && payConfig?.enabled && (
                 <div className="mt-3 flex flex-col items-start gap-1.5 sm:items-end print:hidden">
                   <button
                     type="button"
@@ -256,6 +256,20 @@ export function InvoicesPage({
                   {payConfig.mode === "sandbox" && (
                     <span className="text-[11px] text-warning">Cashfree Sandbox mode</span>
                   )}
+                </div>
+              )}
+              {invoice.status === "paid" && (
+                <div className="mt-3 flex flex-col items-start gap-1.5 sm:items-end print:hidden">
+                  <span className="text-xs font-medium text-success">
+                    {invoice.amountDuePaise === 0 ? "₹0 order — no payment required" : "Payment verified"}
+                  </span>
+                  <RouteLink
+                    to="/dashboard/services"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground hover:border-silver/50"
+                  >
+                    <span>View my servers</span>
+                    <ArrowRight className="size-3.5" aria-hidden="true" />
+                  </RouteLink>
                 </div>
               )}
               {invoice.status === "paid" && (
@@ -467,7 +481,7 @@ export function InvoicesPage({
                     {inv.lineItems[0]?.description ?? inv.selection.planName}
                   </td>
                   <td className="px-5 py-4 text-muted-foreground">{inv.location}</td>
-                  <td className="px-5 py-4 text-xs font-medium text-warning">
+                  <td className={`px-5 py-4 text-xs font-medium ${inv.status === "paid" ? "text-success" : "text-warning"}`}>
                     {inv.statusLabel}
                     {inv.simulated && (
                       <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">

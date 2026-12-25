@@ -282,11 +282,11 @@ export function ContactPage() {
                       onChange={(e) => setDepartment(e.target.value as typeof department)}
                       className="h-10 w-full rounded-xl border border-border bg-background px-3.5 text-sm text-foreground focus:border-silver focus:outline-none"
                     >
-                      <option value="support">Technical Support (support@hypebite.host)</option>
-                      <option value="billing">Billing &amp; Invoices (billing@hypebite.host)</option>
-                      <option value="general">General Enquiries (mail@hypebite.host)</option>
-                      <option value="abuse">Abuse Reports (abuse@hypebite.host)</option>
-                      <option value="partnerships">Partnerships (partnerships@hypebite.host)</option>
+                      <option value="support">Technical Support</option>
+                      <option value="billing">Billing &amp; Invoices</option>
+                      <option value="general">General Enquiries</option>
+                      <option value="abuse">Abuse Reports</option>
+                      <option value="partnerships">Partnerships</option>
                     </select>
                   </label>
                   <label className="block space-y-1.5 text-xs">
