@@ -206,11 +206,11 @@ export default function App() {
       )
     }
 
-    if (pathname === "/minecraft/testing") {
+    if (pathname === "/minecraft/testing" || pathname === "/hourly-lab") {
       return <HourlyLabPage onSelectOrder={handleSelectOrder} />
     }
 
-    if (pathname === "/discord-bots") {
+    if (pathname === "/discord-bots" || pathname === "/discord-bot") {
       return <DiscordBotsPage onSelectOrder={handleSelectOrder} />
     }
 
