@@ -706,10 +706,21 @@ adminCustomerMgmtRouter.post("/owners/invite", requireRecentAuth, async (req, re
     payload: {
       subject: "You've been invited as a HypeBite Owner",
       title: "HypeBite Owner Invitation",
-      message: `${req.authCtx!.user.name || "An Owner"} invited you to join HypeBite Admin as an Owner. Sign in and complete mandatory authenticator 2FA to accept.`,
-      url: `${config.canonicalAppUrl}/admin`,
+      message: `${req.authCtx!.user.name || "An Owner"} invited you to join HypeBite Admin as an Owner. Open your Dashboard to accept the invitation (2FA is optional; an email verification code is required for Owner login).`,
+      url: `${config.canonicalAppUrl}/dashboard`,
     },
   }).catch(() => undefined)
+
+  // Also deliver an instant in-app Dashboard/Inbox notification if the account already exists
+  if (existingUser[0]?.id) {
+    await createInAppNotification({
+      userId: existingUser[0].id,
+      category: "account",
+      title: "Owner Invitation Pending",
+      body: `${req.authCtx!.user.name || "An Owner"} invited you to become a HypeBite Owner. Open your Dashboard to accept or decline.`,
+      href: "/dashboard",
+    }).catch(() => undefined)
+  }
 
   await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: id, eventType: "owner.owner_invited", metadata: { email: cleanEmail } })
   res.status(201).json({ ok: true, id, email: cleanEmail, expiresAt })

@@ -628,6 +628,76 @@ accountRouter.post("/reauth/verify-code", mfaLimiter, requireAuth, async (req, r
   res.json({ ok: true, recentAuth: true, method: parsed.data.method })
 })
 
+// ---------- OWNER INVITATIONS (Accept / Decline directly from Dashboard or Inbox) ----------
+
+accountRouter.get("/owner-invitations", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const { rows } = await getPool().query(
+    `SELECT i."id", i."name", i."email", i."role", i."status", i."expires_at", i."created_at",
+            u."name" AS invited_by_name, u."email" AS invited_by_email
+     FROM "account_invitations" i
+     LEFT JOIN "user" u ON u."id" = i."invited_by_user_id"
+     WHERE lower(i."email") = lower($1)
+       AND i."role" = 'owner'
+       AND i."status" = 'pending'
+       AND i."expires_at" > now()
+     ORDER BY i."created_at" DESC`,
+    [ctx.user.email]
+  )
+  res.json({ items: rows })
+})
+
+accountRouter.post("/owner-invitations/:id/accept", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  if (!ctx.user.emailVerified) {
+    res.status(403).json({ error: "Please verify your email address before accepting an Owner invitation." })
+    return
+  }
+  const invId = String(req.params.id ?? "").trim()
+  const pool = getPool()
+  const { rows } = await pool.query<{ id: string; email: string; role: string; status: string; expires_at: Date; invited_by_user_id: string | null }>(
+    `SELECT "id","email","role","status","expires_at","invited_by_user_id"
+     FROM "account_invitations"
+     WHERE "id" = $1 AND lower("email") = lower($2) AND "role" = 'owner' AND "status" = 'pending' AND "expires_at" > now()
+     LIMIT 1`,
+    [invId, ctx.user.email]
+  )
+  const inv = rows[0]
+  if (!inv) {
+    res.status(404).json({ error: "Invitation not found or expired." })
+    return
+  }
+
+  await pool.query(`UPDATE "account_invitations" SET "status" = 'accepted', "accepted_at" = now() WHERE "id" = $1`, [inv.id])
+  await pool.query(`UPDATE "user" SET "role" = 'owner', "updatedAt" = now() WHERE "id" = $1`, [ctx.user.id])
+  // Ensure the accepted session passes login verification immediately
+  await pool.query(`UPDATE "session" SET "mfaVerified" = true, "updatedAt" = now() WHERE "id" = $1`, [ctx.session.id])
+  await recordAuditLog({
+    userId: ctx.user.id,
+    targetId: inv.id,
+    eventType: "owner.invitation_accepted",
+    ipAddress: getClientIp(req),
+    userAgent: getUserAgent(req),
+  })
+  res.json({ ok: true, role: "owner" })
+})
+
+accountRouter.post("/owner-invitations/:id/decline", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const invId = String(req.params.id ?? "").trim()
+  const { rowCount } = await getPool().query(
+    `UPDATE "account_invitations" SET "status" = 'revoked'
+     WHERE "id" = $1 AND lower("email") = lower($2) AND "role" = 'owner' AND "status" = 'pending'`,
+    [invId, ctx.user.email]
+  )
+  if (!rowCount) {
+    res.status(404).json({ error: "Invitation not found." })
+    return
+  }
+  await recordAuditLog({ userId: ctx.user.id, targetId: invId, eventType: "owner.invitation_declined" })
+  res.json({ ok: true })
+})
+
 // POST /api/account/sessions/:id/revoke
 accountRouter.post("/sessions/:id/revoke", requireAuth, async (req, res) => {
   const ctx = req.authCtx!

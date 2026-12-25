@@ -340,7 +340,7 @@ export function AdminCustomersManager({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold text-foreground">Owner Account Management</h1>
-            <p className="text-xs text-muted-foreground">Strict two-role model (Customer | Owner). Mandatory MFA and last-Owner protection enforced.</p>
+            <p className="text-xs text-muted-foreground">Strict two-role model (Customer | Owner). Authenticator 2FA is optional; email verification code is required for Owner login.</p>
           </div>
         </div>
         <div className="grid gap-4 lg:grid-cols-2">
@@ -367,7 +367,7 @@ export function AdminCustomersManager({
               <div key={String(o.id)} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <p className="font-semibold text-foreground">{String(o.name)} <span className="font-mono text-muted-foreground">({String(o.email)})</span></p>
-                  <p className="text-[11px] text-muted-foreground">MFA: {o.twoFactorEnabled ? "Enabled" : "Required"} · Joined {fmtDate(o.createdAt)}</p>
+                  <p className="text-[11px] text-muted-foreground">2FA: {o.twoFactorEnabled ? "Enabled (Optional)" : "Optional · Email OTP active"} · Joined {fmtDate(o.createdAt)}</p>
                 </div>
                 <button type="button" onClick={() => void action(`/api/admin/owners/${encodeURIComponent(String(o.id))}/demote`, "POST", {}, "Owner demoted.")} className="rounded-lg border border-destructive/40 px-3 py-1.5 text-[11px] text-destructive">Remove Owner</button>
               </div>

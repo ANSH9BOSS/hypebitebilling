@@ -9,6 +9,7 @@ import {
   ReceiptText,
   RefreshCw,
   Server,
+  ShieldCheck,
 } from "lucide-react"
 import * as React from "react"
 import { formatINR } from "../../catalog/pricing"
@@ -144,6 +145,26 @@ export function DashboardOverview({
     else setLoading(false)
   }, [user, load])
 
+  const [ownerInvites, setOwnerInvites] = React.useState<Array<{
+    id: string
+    name: string
+    email: string
+    expires_at: string
+    invited_by_name?: string | null
+    invited_by_email?: string | null
+  }>>([])
+  const [inviteBusy, setInviteBusy] = React.useState<string | null>(null)
+  const [inviteMsg, setInviteMsg] = React.useState<string | null>(null)
+
+  const loadOwnerInvites = React.useCallback(async () => {
+    const r = await apiJson<{ items: typeof ownerInvites }>("/api/account/owner-invitations")
+    if (r.ok && Array.isArray(r.data.items)) setOwnerInvites(r.data.items)
+  }, [])
+
+  React.useEffect(() => {
+    if (user) void loadOwnerInvites()
+  }, [user, loadOwnerInvites])
+
   if (!user) {
     return (
       <div className="mx-auto max-w-xl px-4 py-16 text-center">
@@ -227,6 +248,74 @@ export function DashboardOverview({
         </div>
       ) : data ? (
         <div className="space-y-6">
+          {/* Pending Owner Invitations (Accept / Decline right from Dashboard!) */}
+          {ownerInvites.length > 0 && (
+            <div className="space-y-3">
+              {ownerInvites.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-silver/45 bg-accent/70 p-5"
+                >
+                  <div className="flex items-start gap-3">
+                    <ShieldCheck className="mt-0.5 size-5 shrink-0 text-silver" aria-hidden="true" />
+                    <div>
+                      <h2 className="text-sm font-semibold text-foreground">Owner Invitation Pending</h2>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {inv.invited_by_name || inv.invited_by_email || "An Owner"} invited you to become a HypeBite Owner.
+                        Authenticator 2FA is optional; an email verification code is required on Owner login.
+                      </p>
+                      {inviteMsg && <p className="mt-1.5 text-xs text-warning">{inviteMsg}</p>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={inviteBusy === inv.id}
+                      onClick={async () => {
+                        setInviteBusy(inv.id)
+                        setInviteMsg(null)
+                        const r = await apiJson<{ ok?: boolean; error?: string }>(
+                          `/api/account/owner-invitations/${encodeURIComponent(inv.id)}/decline`,
+                          { method: "POST" }
+                        )
+                        setInviteBusy(null)
+                        if (r.ok) {
+                          setOwnerInvites((prev) => prev.filter((x) => x.id !== inv.id))
+                        } else {
+                          setInviteMsg(r.data?.error ?? "Could not decline invitation.")
+                        }
+                      }}
+                      className="inline-flex h-9 items-center rounded-xl border border-border bg-card px-4 text-xs font-medium text-foreground hover:bg-surface-subtle disabled:opacity-50"
+                    >
+                      Decline
+                    </button>
+                    <button
+                      type="button"
+                      disabled={inviteBusy === inv.id}
+                      onClick={async () => {
+                        setInviteBusy(inv.id)
+                        setInviteMsg(null)
+                        const r = await apiJson<{ ok?: boolean; error?: string }>(
+                          `/api/account/owner-invitations/${encodeURIComponent(inv.id)}/accept`,
+                          { method: "POST" }
+                        )
+                        setInviteBusy(null)
+                        if (r.ok) {
+                          window.location.href = "/admin"
+                        } else {
+                          setInviteMsg(r.data?.error ?? "Could not accept invitation.")
+                        }
+                      }}
+                      className="inline-flex h-9 items-center rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+                    >
+                      {inviteBusy === inv.id ? "Accepting…" : "Accept Owner Role"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* 4 Account Totals */}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <RouteLink

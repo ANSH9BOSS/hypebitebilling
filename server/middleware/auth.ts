@@ -22,10 +22,10 @@ export function computeOnboardingBlockers(ctx: AuthenticatedContext): Onboarding
   if (!ctx.discord) {
     missing.push("discord_link")
   }
+  // Authenticator 2FA is optional for Owners; email verification code (or 2FA) satisfies Owner login verification.
   if (isStaffRole(ctx.user.role)) {
-    if (!ctx.user.twoFactorEnabled) {
-      missing.push("mfa_enrollment")
-    } else if (!ctx.session.mfaVerified) {
+    const verifiedByEmailOtp = ctx.session.authMethod === "password+email_otp"
+    if (!verifiedByEmailOtp && !ctx.session.mfaVerified) {
       missing.push("mfa_verification")
     }
   }

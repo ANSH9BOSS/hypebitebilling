@@ -190,8 +190,9 @@ emailOtpRouter.post("/login", loginLimiter, async (req: Request, res: Response) 
   )
   const existingUser = preRows[0]
 
-  // Case 1: Account has Authenticator 2FA enabled → delegate to Better Auth to get official two_factor cookie
-  if (existingUser?.twoFactorEnabled) {
+  // Case 1: Non-owner account with Authenticator 2FA enabled → delegate to Better Auth for TOTP challenge.
+  // Owners ALWAYS go through mandatory 6-digit Email Verification Code (2FA is optional for Owners).
+  if (existingUser?.twoFactorEnabled && existingUser.role !== "owner") {
     let authResponse: globalThis.Response
     try {
       authResponse = await auth.api.signInEmail({
@@ -249,7 +250,7 @@ emailOtpRouter.post("/login", loginLimiter, async (req: Request, res: Response) 
     return
   }
 
-  // Owners/staff without authenticator 2FA yet: still require email OTP to sign in, then onboarding enforces MFA setup
+  // Owners always require email OTP verification code; non-2FA customers also get email OTP.
   const challengeId = generateId()
   const code = generateSixDigitCode()
   const codeHash = hashOtpCode(challengeId, code)
@@ -409,7 +410,7 @@ emailOtpRouter.post("/verify", otpVerifyLimiter, async (req: Request, res: Respo
     emailVerified: Boolean(outcome.user.emailVerified),
     discordUserId: outcome.user.discord_user_id,
     authMethod: "password+email_otp",
-    mfaVerified: false,
+    mfaVerified: true,
     ipAddress,
     userAgent,
   })
