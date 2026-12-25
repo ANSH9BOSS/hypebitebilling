@@ -326,6 +326,44 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
           }
         }
 
+        // Fallback to cached egg docker_images_json / startup when mapping leaves docker_image blank
+        // (modern Pterodactyl eggs store images in docker_images map rather than deprecated docker_image column)
+        if (!selectedDockerImage || !selectedStartup) {
+          const { rows: eggCacheRows } = await pool.query<{
+            docker_image: string | null
+            docker_images_json: Record<string, string> | string | null
+            startup: string | null
+          }>(
+            `SELECT "docker_image","docker_images_json","startup" FROM "pterodactyl_eggs_cache" WHERE "id" = $1 LIMIT 1`,
+            [selectedEggId]
+          )
+          const ec = eggCacheRows[0]
+          if (ec) {
+            if (!selectedDockerImage) {
+              if (ec.docker_image && ec.docker_image.trim()) {
+                selectedDockerImage = ec.docker_image.trim()
+              } else {
+                const rawMap =
+                  typeof ec.docker_images_json === "string"
+                    ? (JSON.parse(ec.docker_images_json) as Record<string, string>)
+                    : ec.docker_images_json ?? {}
+                const entries = Object.entries(rawMap).filter(
+                  ([, v]) => typeof v === "string" && v.trim().length > 0
+                )
+                const preferred =
+                  entries.find(([k]) => /java\s*21/i.test(k)) ??
+                  entries.find(([k]) => /node\s*(22|20)/i.test(k)) ??
+                  entries.find(([k]) => /python\s*3\.(12|11)/i.test(k)) ??
+                  entries[entries.length - 1]
+                if (preferred) selectedDockerImage = preferred[1].trim()
+              }
+            }
+            if (!selectedStartup && ec.startup && ec.startup.trim()) {
+              selectedStartup = ec.startup.trim()
+            }
+          }
+        }
+
         // 6. Create server via native ServerCreationService
         const created = await callPteroBridge<{ server: BridgeServer }>("servers.create", {
           externalId: job.external_id,
