@@ -229,15 +229,19 @@ adminCmsCatalogRouter.post("/website/hero", async (req, res) => {
     if (d.publishNow) {
       await client.query(`UPDATE "storefront_content_versions" SET "status" = 'archived' WHERE "status" = 'published'`)
     }
+    const verRes = await client.query<{ next_ver: string }>(
+      `SELECT (COALESCE(MAX("version_number"), 0) + 1)::text AS next_ver FROM "storefront_content_versions"`
+    )
+    const nextVersion = Number(verRes.rows[0]?.next_ver ?? 1)
     const { rows } = await client.query(
       `INSERT INTO "storefront_content_versions" (
-         "id","status","hero_headline","hero_subcopy","primary_cta_label","primary_cta_href",
+         "id","version_number","status","hero_headline","hero_subcopy","primary_cta_label","primary_cta_href",
          "hero_artwork_key","homepage_banner_text","homepage_banner_href","scheduled_at",
          "hero_config_json","created_by_user_id","published_at"
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,CASE WHEN $2='published' THEN now() ELSE NULL END)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,CASE WHEN $3='published' THEN now() ELSE NULL END)
        RETURNING *`,
       [
-        id, d.publishNow ? "published" : "draft", d.heroHeadline, d.heroSubcopy, d.primaryCtaLabel, d.primaryCtaHref,
+        id, nextVersion, d.publishNow ? "published" : "draft", d.heroHeadline, d.heroSubcopy, d.primaryCtaLabel, d.primaryCtaHref,
         d.heroArtworkKey, d.homepageBannerText, d.homepageBannerHref, d.scheduledAt ?? null,
         JSON.stringify(d.heroConfig), req.authCtx!.user.id,
       ]

@@ -244,11 +244,13 @@ export async function debitWalletForInvoice(
 
 /**
  * Safely reserves capacity in `capacity_reservations` during checkout invoice creation.
+ * Uses a PostgreSQL SAVEPOINT so any unexpected error cannot abort the surrounding transaction.
  */
 export async function reserveCheckoutCapacity(
   client: pg.PoolClient,
   params: {
     invoiceId: string
+    userId?: string | null
     locationNameOrSlug: string
     memoryMb: number
     diskMb: number
@@ -257,19 +259,30 @@ export async function reserveCheckoutCapacity(
 ): Promise<void> {
   if (params.ttlMinutes <= 0) return
   try {
+    await client.query("SAVEPOINT sp_capacity_reserve")
     const { rows: locs } = await client.query<{ id: string }>(
       `SELECT "id" FROM "billing_locations" WHERE lower("name") = lower($1) OR lower("slug") = lower($1) LIMIT 1`,
       [params.locationNameOrSlug]
     )
-    if (!locs[0]) return
+    if (!locs[0]) {
+      await client.query("RELEASE SAVEPOINT sp_capacity_reserve")
+      return
+    }
     const expiresAt = new Date(Date.now() + params.ttlMinutes * 60_000)
     await client.query(
-      `INSERT INTO "capacity_reservations" ("id","location_id","invoice_id","memory_mb","disk_mb","status","expires_at")
-       VALUES ($1,$2,$3,$4,$5,'active',$6)
-       ON CONFLICT DO NOTHING`,
-      [generateId(), locs[0].id, params.invoiceId, Math.max(0, Math.round(params.memoryMb)), Math.max(0, Math.round(params.diskMb)), expiresAt]
+      `INSERT INTO "capacity_reservations" ("id","location_id","user_id","memory_mb","disk_mb","status","expires_at")
+       VALUES ($1,$2,$3,$4,$5,'active',$6)`,
+      [
+        `resv_${params.invoiceId}`,
+        locs[0].id,
+        params.userId ?? null,
+        Math.max(0, Math.round(params.memoryMb)),
+        Math.max(0, Math.round(params.diskMb)),
+        expiresAt,
+      ]
     )
+    await client.query("RELEASE SAVEPOINT sp_capacity_reserve")
   } catch {
-    // Non-blocking safeguard: invoice creation still succeeds if optional reservation schema differs
+    await client.query("ROLLBACK TO SAVEPOINT sp_capacity_reserve").catch(() => undefined)
   }
 }

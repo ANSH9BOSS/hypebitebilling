@@ -526,6 +526,7 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
       if (ramGbForResv > 0 && autoSettings.checkoutCapacityReserveMinutes > 0) {
         await reserveCheckoutCapacity(client, {
           invoiceId: createdRow.id,
+          userId: ctx.user.id,
           locationNameOrSlug: createdRow.location,
           memoryMb: ramGbForResv * 1024,
           diskMb: Math.max(4096, ramGbForResv * 4096),
