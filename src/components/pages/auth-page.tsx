@@ -250,7 +250,7 @@ export function AuthPage({
                 codeMode === "email_otp" ? "Email verification code" : "Two-step verification",
               codeDescription:
                 codeMode === "email_otp"
-                  ? `Enter the 6-digit code sent to ${maskedEmail || "your email"}. Turn on Authenticator 2FA in Security anytime.`
+                  ? `Enter the 6-digit verification code sent to ${maskedEmail || "your email"}.`
                   : "Enter the 6-digit code from your authenticator app.",
               resend: "Resend code",
             }}

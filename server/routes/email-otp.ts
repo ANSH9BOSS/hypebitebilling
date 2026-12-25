@@ -1,5 +1,4 @@
 import crypto from "node:crypto"
-import { fromNodeHeaders } from "better-auth/node"
 import { Router, type Request, type Response } from "express"
 import { rateLimit } from "express-rate-limit"
 import { z } from "zod"
@@ -100,14 +99,6 @@ function clearOtpCookie(res: Response): void {
   })
 }
 
-function forwardSetCookies(headers: Headers | undefined, res: Response): void {
-  if (!headers) return
-  const cookies = typeof headers.getSetCookie === "function" ? headers.getSetCookie() : []
-  for (const cookie of cookies) {
-    res.append("Set-Cookie", cookie)
-  }
-}
-
 async function dispatchOtpEmailNow(params: {
   challengeId: string
   userId: string
@@ -190,46 +181,8 @@ emailOtpRouter.post("/login", loginLimiter, async (req: Request, res: Response) 
   )
   const existingUser = preRows[0]
 
-  // Case 1: Non-owner account with Authenticator 2FA enabled → delegate to Better Auth for TOTP challenge.
-  // Owners ALWAYS go through mandatory 6-digit Email Verification Code (2FA is optional for Owners).
-  if (existingUser?.twoFactorEnabled && existingUser.role !== "owner") {
-    let authResponse: globalThis.Response
-    try {
-      authResponse = await auth.api.signInEmail({
-        body: { email, password: parsed.data.password },
-        headers: fromNodeHeaders(req.headers),
-        asResponse: true,
-      })
-    } catch {
-      res.status(401).json({ error: "Invalid email or password. Try again.", code: "INVALID_CREDENTIALS" })
-      return
-    }
-    if (!authResponse.ok) {
-      res.status(authResponse.status === 429 ? 429 : 401).json({
-        error:
-          authResponse.status === 429
-            ? "Too many sign-in attempts. Please wait a minute and try again."
-            : "Invalid email or password. Try again.",
-        code: authResponse.status === 429 ? "RATE_LIMITED" : "INVALID_CREDENTIALS",
-      })
-      return
-    }
-    const body = (await authResponse.json().catch(() => ({}))) as { twoFactorRedirect?: boolean }
-    clearOtpCookie(res)
-    forwardSetCookies(authResponse.headers, res)
-    if (body.twoFactorRedirect) {
-      res.json({
-        status: "totp_mfa",
-        maskedEmail: maskEmail(existingUser.email),
-      })
-      return
-    }
-    // Unexpected fallback: if somehow Better Auth returned a full session, report completed
-    res.json({ status: "signed_in" })
-    return
-  }
-
-  // Case 2: No Authenticator 2FA enabled (or unknown email) → verify password without creating a session
+  // Require the 6-digit Email Verification Code for ALL accounts on email/password login
+  // (customers AND owners, whether or not Authenticator 2FA is enabled).
   if (!existingUser || !existingUser.password_hash) {
     res.status(401).json({ error: "Invalid email or password. Try again.", code: "INVALID_CREDENTIALS" })
     return
