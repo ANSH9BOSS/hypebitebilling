@@ -1,3 +1,4 @@
+import { AdminRecords } from "./admin-records"
 import {
   Activity,
   AlertTriangle,
@@ -931,9 +932,7 @@ export function AdminLogsManager({
                         {open && (
                           <tr className="bg-surface-subtle">
                             <td colSpan={6} className="p-3">
-                              <pre className="max-h-48 overflow-auto font-mono text-[11px] text-foreground">
-                                {JSON.stringify({ requestId: r.request_id, targetId: r.target_id, metadata: r.metadata }, null, 2)}
-                              </pre>
+                              <AdminRecords value={{ requestId: r.request_id, targetId: r.target_id, metadata: r.metadata }} />
                             </td>
                           </tr>
                         )}

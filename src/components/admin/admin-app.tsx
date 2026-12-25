@@ -1,3 +1,4 @@
+import { AdminRecords } from "./admin-records"
 import {
   Activity,
   ArrowLeft,
@@ -51,6 +52,7 @@ import {
 import { AdminLocationsManager, AdminLogsManager } from "./locations-logging-views"
 import { AdminCustomersManager } from "./customers-views"
 import { AdminTicketsManager } from "./tickets-views"
+import { AdminServerCreateWizard } from "./server-create-wizard"
 
 interface NavItem {
   label: string
@@ -107,6 +109,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Allocations", to: "/admin/allocations", icon: HardDrive },
       { label: "Mappings", to: "/admin/mappings", icon: Layers },
       { label: "Servers", to: "/admin/servers", icon: Server },
+      { label: "Create Server", to: "/admin/servers/create", icon: Server },
       { label: "Provisioning", to: "/admin/provisioning", icon: RefreshCw },
     ],
   },
@@ -270,12 +273,11 @@ export default function AdminApp({
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [data, setData] = React.useState<Record<string, unknown>>({})
-  const [custTab, setCustTab] = React.useState("overview")
-  const [noteText, setNoteText] = React.useState("")
+  const requestNumber = React.useRef(0)
 
   // Customer detail route detection
   const customerDetailMatch = pathname.match(/^\/admin\/customers\/([^/]+)$/)
-  const customerDetailId = customerDetailMatch ? decodeURIComponent(customerDetailMatch[1]) : null
+  const customerDetailId = customerDetailMatch && customerDetailMatch[1] !== "create" ? decodeURIComponent(customerDetailMatch[1]) : null
 
   React.useEffect(() => {
     setMobileOpen(false)
@@ -307,6 +309,8 @@ export default function AdminApp({
     if (pathname === "/admin/analytics") return `/api/admin/analytics?range=${range}`
     if (pathname === "/admin/logs") return `/api/admin/activity?limit=60`
     if (pathname === "/admin/customers") return `/api/admin/customers${globalSearch ? `?q=${encodeURIComponent(globalSearch)}` : ""}`
+    if (pathname === "/admin/website/media") return "/api/admin/media"
+    if (["/admin/website/branding", "/admin/website/seo"].includes(pathname)) return "/api/admin/website/branding"
     if (pathname.startsWith("/admin/website")) return `/api/admin/website`
     if (pathname.startsWith("/admin/locations")) return `/api/admin/locations`
     if (pathname.startsWith("/admin/logs") || pathname === "/admin/alerts") return `/api/admin/logs`
@@ -323,9 +327,15 @@ export default function AdminApp({
       "/admin/subscriptions": "/api/admin/subscriptions",
       "/admin/renewals": "/api/admin/renewals",
       "/admin/hourly-lab": "/api/admin/hourly-lab",
-      "/admin/products": "/api/admin/products",
-      "/admin/categories": "/api/admin/categories",
+      "/admin/products": "/api/admin/plans",
+      "/admin/products/categories": "/api/admin/categories",
+      "/admin/products/addons": "/api/admin/addons",
+      "/admin/products/history": "/api/admin/catalog/history",
+      "/admin/products/import": "/api/admin/plans",
+      "/admin/products/plans": "/api/admin/plans",
+      "/admin/products/pricing": "/api/admin/plans",
       "/admin/pricing": "/api/admin/plans",
+      "/admin/owners/invite": "/api/admin/owners",
       "/admin/locations": "/api/admin/locations",
       "/admin/pterodactyl": "/api/admin/pterodactyl",
       "/admin/nodes": "/api/admin/nodes",
@@ -346,13 +356,21 @@ export default function AdminApp({
       "/admin/backups": "/api/admin/backups",
       "/admin/settings": "/api/admin/system",
     }
-    return map[pathname] ?? `/api/admin/dashboard?range=${range}`
+    return map[pathname] ?? ""
   }, [pathname, range, customerDetailId, globalSearch])
 
   const load = React.useCallback(async () => {
+    const current = ++requestNumber.current
+    if (!resolveEndpoint()) {
+      setLoading(false)
+      setData({})
+      setError("Page not found.")
+      return
+    }
     setLoading(true)
     setError(null)
     const res = await apiJson<Record<string, unknown>>(resolveEndpoint())
+    if (current !== requestNumber.current) return
     if (!res.ok) {
       setError(String((res.data as { error?: string })?.error ?? "Owner MFA verification is required to access the Admin Panel."))
       setData({})
@@ -628,80 +646,7 @@ export default function AdminApp({
                 </div>
               </div>
             )
-          })() : customerDetailId ? (() => {
-            const cust = (data.customer as Record<string, unknown> | undefined) ?? {}
-            const tabs = ["overview", "services", "invoices", "payments", "tickets", "sessions", "activity", "notes"]
-            return (
-              <div className="space-y-5">
-                <RouteLink to="/admin/customers" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
-                  <ArrowLeft className="size-3.5" /> Back to customers
-                </RouteLink>
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-card p-5">
-                  <div>
-                    <h1 className="text-lg font-semibold text-foreground">{String(cust.name ?? "Customer")}</h1>
-                    <p className="text-xs text-muted-foreground">{String(cust.email ?? "")} · Role: <span className="font-mono uppercase">{String(cust.role ?? "")}</span> · MFA: {cust.twoFactorEnabled ? "On" : "Off"}</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => void mutate(`/api/owner/accounts/${customerDetailId}/revoke-sessions`, "POST", { reason: "Admin panel revocation" }, "Sessions revoked.")} className="h-8 rounded-lg border border-border bg-background px-3 text-xs font-medium">Revoke sessions</button>
-                    {cust.suspended_at ? (
-                      <button type="button" onClick={() => void mutate(`/api/owner/accounts/${customerDetailId}/restore`, "POST", { reason: "Owner restore" }, "Account restored.")} className="h-8 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground">Restore</button>
-                    ) : (
-                      <button type="button" onClick={() => void mutate(`/api/owner/accounts/${customerDetailId}/suspend`, "POST", { reason: "Owner suspension from admin panel" }, "Account suspended.")} className="h-8 rounded-lg border border-destructive/40 bg-destructive/10 px-3 text-xs font-semibold text-destructive">Suspend</button>
-                    )}
-                  </div>
-                </div>
-                <div className="flex gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1">
-                  {tabs.map((t) => (
-                    <button key={t} type="button" onClick={() => setCustTab(t)} className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize ${custTab === t ? "bg-accent text-foreground" : "text-muted-foreground"}`}>{t}</button>
-                  ))}
-                </div>
-                <div className="rounded-2xl border border-border bg-card p-5 text-xs">
-                  {custTab === "notes" ? (
-                    <div className="space-y-4">
-                      <form onSubmit={(e) => { e.preventDefault(); void mutate(`/api/admin/customers/${customerDetailId}/notes`, "POST", { note: noteText }, "Note added.").then((ok) => ok && setNoteText("")) }} className="flex gap-2">
-                        <input required minLength={2} value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="Add internal Owner-only note…" className="h-9 flex-1 rounded-xl border border-input bg-background px-3 text-xs" />
-                        <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Save</button>
-                      </form>
-                      <ul className="divide-y divide-border">
-                        {((data.notes as Array<Record<string, unknown>>) ?? []).map((n) => (
-                          <li key={String(n.id)} className="py-2.5">
-                            <p className="text-foreground">{String(n.note)}</p>
-                            <p className="text-[11px] text-muted-foreground">{String(n.author_email ?? "Owner")} · {fmtDate(n.created_at)}</p>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : (
-                    <pre className="max-h-[480px] overflow-auto rounded-xl border border-border bg-surface-subtle p-4 font-mono text-[11px]">
-                      {JSON.stringify(custTab === "overview" ? { customer: cust, pterodactylAccount: data.pterodactylAccount } : data[custTab] ?? [], null, 2)}
-                    </pre>
-                  )}
-                </div>
-              </div>
-            )
-          })() : pathname === "/admin/customers" ? (
-            <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-base font-semibold text-foreground">All Customers</h1>
-                <form onSubmit={(e) => { e.preventDefault(); void load() }} className="flex gap-2">
-                  <input value={globalSearch} onChange={(e) => setGlobalSearch(e.target.value)} placeholder="Search email or name…" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-                  <button type="submit" className="h-9 rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-foreground">Search</button>
-                </form>
-              </div>
-              <DataTable
-                rows={(data.items as Array<Record<string, unknown>>) ?? []}
-                columns={[
-                  { key: "email", label: "Email", render: (r) => <RouteLink to={`/admin/customers/${encodeURIComponent(String(r.id))}`} className="font-medium text-foreground hover:underline">{String(r.email)}</RouteLink> },
-                  { key: "name", label: "Name" },
-                  { key: "role", label: "Role", render: (r) => <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase">{String(r.role)}</span> },
-                  { key: "twoFactorEnabled", label: "MFA", render: (r) => (r.twoFactorEnabled ? "On" : "Off") },
-                  { key: "service_count", label: "Services" },
-                  { key: "invoice_count", label: "Invoices" },
-                  { key: "createdAt", label: "Joined", render: (r) => fmtDate(r.createdAt) },
-                ]}
-              />
-            </div>
-          ) : pathname === "/admin/nodes" ? (
+          })() : pathname === "/admin/nodes" ? (
             <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <h1 className="text-base font-semibold text-foreground">Pterodactyl Nodes</h1>
@@ -742,7 +687,9 @@ export default function AdminApp({
             pathname === "/admin/owners/invite" ||
             pathname === "/admin/suspended" ||
             pathname === "/admin/deletion-requests" ? (
-            <AdminCustomersManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+            <AdminCustomersManager key={pathname} pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/servers/create" ? (
+            <AdminServerCreateWizard onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname.startsWith("/admin/tickets") ? (
             <AdminTicketsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/hero" ? (
@@ -751,13 +698,8 @@ export default function AdminApp({
             <AdminAnnouncementsManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/sections" ? (
             <AdminSectionManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
-          ) : pathname === "/admin/products" ||
-            pathname === "/admin/products/plans" ||
-            pathname === "/admin/products/pricing" ||
-            pathname === "/admin/products/import" ||
-            pathname === "/admin/products/history" ||
-            pathname === "/admin/pricing" ? (
-            <AdminProductsManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname.startsWith("/admin/products") || pathname === "/admin/pricing" ? (
+            <AdminProductsManager key={pathname} pathname={pathname} data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : (
             <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -769,9 +711,8 @@ export default function AdminApp({
                   <button type="button" onClick={() => void mutate("/api/owner/infrastructure/sync", "POST", {}, "Infrastructure synced.")} className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground">Test &amp; Sync Bridge</button>
                 )}
               </div>
-              <pre className="max-h-[600px] overflow-auto rounded-xl border border-border bg-surface-subtle p-4 font-mono text-xs">
-                {JSON.stringify(data, null, 2)}
-              </pre>
+              <AdminRecords key={pathname} value={pathname === "/admin/website/seo" || pathname === "/admin/website/branding"
+                ? (data.settings as Record<string, unknown>)?.[pathname.split("/").pop()!] : data} />
             </div>
           )}
         </main>

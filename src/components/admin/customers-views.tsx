@@ -1,3 +1,4 @@
+import { AdminRecords } from "./admin-records"
 import {
   Bell,
   Download,
@@ -14,6 +15,7 @@ import {
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
+import { DurationSelect, LocationSelect, PlanCascadeSelector } from "./selectors"
 
 function inr(paise: unknown): string {
   const n = Number(paise)
@@ -68,7 +70,7 @@ export function AdminCustomersManager({
   const [notifSubj, setNotifSubj] = React.useState("")
   const [notifBody, setNotifBody] = React.useState("")
   const [notifCh, setNotifCh] = React.useState<"in_app" | "email" | "discord_dm" | "all">("in_app")
-  const [grantForm, setGrantForm] = React.useState({ name: "", planId: "mc-budget-pluto", location: "Delhi", durationDays: 30, reason: "" })
+  const [grantForm, setGrantForm] = React.useState({ name: "", planId: "", productKind: "minecraft", tier: "budget", gameSlug: "", location: "loc-delhi", duration: "d:30", reason: "" })
   const [restrDraft, setRestrDraft] = React.useState<Record<string, unknown>>({})
 
   // Create customer invite
@@ -299,16 +301,37 @@ export function AdminCustomersManager({
               </div>
             </div>
           ) : tab === "grants" ? (
-            <form onSubmit={(e) => { e.preventDefault(); void action(`/api/admin/customers/${encodeURIComponent(String(c.id))}/grants`, "POST", { ...grantForm, durationDays: Number(grantForm.durationDays) }, "Complimentary grant recorded separately from paid revenue.") }} className="space-y-3 max-w-xl">
+            <form onSubmit={(e) => {
+              e.preventDefault()
+              const days = grantForm.duration.startsWith("h:") ? 1 : Number(grantForm.duration.split(":")[1] ?? 30)
+              void action(`/api/admin/customers/${encodeURIComponent(String(c.id))}/grants`, "POST", {
+                name: grantForm.name,
+                planId: grantForm.planId,
+                productKind: grantForm.productKind,
+                location: grantForm.location,
+                durationDays: days,
+                reason: grantForm.reason,
+              }, "Complimentary grant recorded separately from paid revenue.")
+            }} className="space-y-4 max-w-2xl">
               <h3 className="text-sm font-semibold text-foreground inline-flex items-center gap-1.5"><Gift className="size-4" /> Grant Complimentary Service</h3>
-              <input required value={grantForm.name} onChange={(e) => setGrantForm({ ...grantForm, name: e.target.value })} placeholder="Service name" className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs" />
-              <div className="grid gap-2 sm:grid-cols-3">
-                <input value={grantForm.planId} onChange={(e) => setGrantForm({ ...grantForm, planId: e.target.value })} placeholder="Plan ID" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-                <input value={grantForm.location} onChange={(e) => setGrantForm({ ...grantForm, location: e.target.value })} placeholder="Location" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-                <input type="number" min={1} max={365} value={grantForm.durationDays} onChange={(e) => setGrantForm({ ...grantForm, durationDays: Number(e.target.value) })} className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
+              <input required value={grantForm.name} onChange={(e) => setGrantForm({ ...grantForm, name: e.target.value })} placeholder="Service name (e.g. Community SMP)" className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs" />
+              <PlanCascadeSelector
+                category={grantForm.productKind}
+                tier={grantForm.tier}
+                gameSlug={grantForm.gameSlug}
+                planId={grantForm.planId}
+                cycle="monthly"
+                onCategoryChange={(productKind) => setGrantForm((p) => ({ ...p, productKind }))}
+                onTierChange={(tier) => setGrantForm((p) => ({ ...p, tier }))}
+                onGameChange={(gameSlug) => setGrantForm((p) => ({ ...p, gameSlug }))}
+                onPlanChange={(planId, pl) => setGrantForm((p) => ({ ...p, planId, name: p.name || (pl ? `${pl.name} Server` : "") }))}
+              />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <LocationSelect value={grantForm.location} onChange={(locId, loc) => setGrantForm((p) => ({ ...p, location: loc ? String(loc.name) : locId }))} />
+                <DurationSelect value={grantForm.duration} onChange={(duration) => setGrantForm((p) => ({ ...p, duration }))} allowNoExpiry={false} />
               </div>
               <input required value={grantForm.reason} onChange={(e) => setGrantForm({ ...grantForm, reason: e.target.value })} placeholder="Required administrative reason" className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs" />
-              <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Issue grant</button>
+              <button type="submit" disabled={!grantForm.planId} className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-45">Issue grant</button>
             </form>
           ) : tab === "notify" ? (
             <form onSubmit={(e) => { e.preventDefault(); void action(`/api/admin/customers/${encodeURIComponent(String(c.id))}/notifications`, "POST", { channel: notifCh, subject: notifSubj, message: notifBody }, "Notification dispatched.").then((ok) => { if (ok) { setNotifSubj(""); setNotifBody("") } }) }} className="space-y-3 max-w-xl">
@@ -324,9 +347,7 @@ export function AdminCustomersManager({
               <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Send now</button>
             </form>
           ) : (
-            <pre className="max-h-[480px] overflow-auto rounded-xl border border-border bg-surface-subtle p-4 font-mono text-[11px]">
-              {JSON.stringify(tab === "overview" ? { customer: c, profile: detail.profile, pterodactylAccount: detail.pterodactylAccount } : detail[tab] ?? [], null, 2)}
-            </pre>
+            <AdminRecords value={tab === "overview" ? { customer: c, profile: detail.profile, pterodactylAccount: detail.pterodactylAccount } : detail[tab]} />
           )}
         </div>
       </div>

@@ -254,7 +254,14 @@ export function AdminSectionManager({ onNotify }: { onNotify: (msg: string, err?
   )
 }
 
-export function AdminProductsManager({ onNotify }: { onNotify: (msg: string, err?: boolean) => void }) {
+export function AdminProductsManager({
+  onNotify,
+}: {
+  pathname?: string
+  data?: Record<string, unknown>
+  reload?: () => Promise<void>
+  onNotify: (msg: string, err?: boolean) => void
+}) {
   const [plans, setPlans] = React.useState<Array<Record<string, unknown>>>([])
   const [history, setHistory] = React.useState<Array<Record<string, unknown>>>([])
   const [q, setQ] = React.useState("")
