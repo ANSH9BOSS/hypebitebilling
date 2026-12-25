@@ -140,6 +140,106 @@ async function dispatchOtpEmailNow(params: {
   }
 }
 
+export async function createAndSendLoginOtpChallenge(params: {
+  res: Response
+  userId: string
+  email: string
+  name: string
+  emailVerified: boolean
+  role: string
+  purpose: "login" | "discord_login"
+  ipAddress: string | null
+  userAgent: string | null
+}): Promise<{ challengeId: string; maskedEmail: string }> {
+  const pool = getPool()
+  const challengeId = generateId()
+  const code = generateSixDigitCode()
+  const codeHash = hashOtpCode(challengeId, code)
+  const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000)
+
+  // Clean up any stale unconsumed login OTP challenges for this user
+  await pool.query(
+    `DELETE FROM "email_otp_challenges" WHERE "user_id" = $1 AND "consumed_at" IS NULL AND "purpose" IN ('login','discord_login')`,
+    [params.userId]
+  )
+
+  await pool.query(
+    `INSERT INTO "email_otp_challenges" (
+       "id","user_id","email","purpose","code_hash","expires_at","ip_address","user_agent"
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [challengeId, params.userId, params.email, params.purpose, codeHash, expiresAt, params.ipAddress, params.userAgent]
+  )
+
+  await dispatchOtpEmailNow({
+    challengeId,
+    userId: params.userId,
+    email: params.email,
+    name: params.name,
+    code,
+    ipAddress: params.ipAddress,
+  })
+
+  await recordAuditLog({
+    userId: params.userId,
+    eventType: "auth.email_otp_sent",
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+    metadata: {
+      challengeId,
+      purpose: params.purpose,
+      isStaff: isStaffRole(params.role as "customer" | "staff" | "owner"),
+      emailVerified: params.emailVerified,
+    },
+  })
+
+  // Ensure no stale Better Auth session cookie leaks before OTP verification succeeds
+  params.res.cookie(`${config.SESSION_COOKIE_PREFIX}.session_token`, "", {
+    httpOnly: true,
+    secure: config.cookieSecure,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  })
+  setOtpCookie(params.res, challengeId)
+
+  return { challengeId, maskedEmail: maskEmail(params.email) }
+}
+
+// GET /api/auth/otp/pending — inspect whether the current browser holds a live email OTP challenge
+emailOtpRouter.get("/pending", async (req: Request, res: Response) => {
+  const cookies = parseCookieHeader(req.headers.cookie)
+  const challengeId = verifyChallengeCookie(cookies[OTP_COOKIE_NAME])
+  if (!challengeId) {
+    res.json({ pending: false })
+    return
+  }
+  const { rows } = await getPool().query<{
+    id: string
+    email: string
+    purpose: string
+    expires_at: Date
+    consumed_at: Date | null
+  }>(
+    `SELECT "id", "email", "purpose", "expires_at", "consumed_at"
+     FROM "email_otp_challenges"
+     WHERE "id" = $1
+     LIMIT 1`,
+    [challengeId]
+  )
+  const ch = rows[0]
+  if (!ch || ch.consumed_at || new Date(ch.expires_at).getTime() <= Date.now()) {
+    clearOtpCookie(res)
+    res.json({ pending: false })
+    return
+  }
+  res.json({
+    pending: true,
+    maskedEmail: maskEmail(ch.email),
+    purpose: ch.purpose,
+    expiresAt: ch.expires_at,
+  })
+})
+
 // POST /api/auth/otp/login — password check first; TOTP users go to authenticator, non-2FA users get 6-digit email OTP
 emailOtpRouter.post("/login", loginLimiter, async (req: Request, res: Response) => {
   const schema = z.object({
@@ -203,59 +303,21 @@ emailOtpRouter.post("/login", loginLimiter, async (req: Request, res: Response) 
     return
   }
 
-  // Owners always require email OTP verification code; non-2FA customers also get email OTP.
-  const challengeId = generateId()
-  const code = generateSixDigitCode()
-  const codeHash = hashOtpCode(challengeId, code)
-  const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000)
-
-  // Clean up any stale unconsumed login OTP challenges for this user
-  await pool.query(
-    `DELETE FROM "email_otp_challenges" WHERE "user_id" = $1 AND "consumed_at" IS NULL`,
-    [user.id]
-  )
-
-  await pool.query(
-    `INSERT INTO "email_otp_challenges" (
-       "id","user_id","email","purpose","code_hash","expires_at","ip_address","user_agent"
-     ) VALUES ($1,$2,$3,'login',$4,$5,$6,$7)`,
-    [challengeId, user.id, user.email, codeHash, expiresAt, ipAddress, userAgent]
-  )
-
-  await dispatchOtpEmailNow({
-    challengeId,
+  const { maskedEmail } = await createAndSendLoginOtpChallenge({
+    res,
     userId: user.id,
     email: user.email,
     name: user.name,
-    code,
-    ipAddress,
-  })
-
-  await recordAuditLog({
-    userId: user.id,
-    eventType: "auth.email_otp_sent",
+    emailVerified: Boolean(user.emailVerified),
+    role: user.role,
+    purpose: "login",
     ipAddress,
     userAgent,
-    metadata: {
-      challengeId,
-      isStaff: isStaffRole(user.role as "customer" | "staff" | "owner"),
-      emailVerified: user.emailVerified,
-    },
   })
-
-  // Also ensure no Better Auth session cookie leaks to the client
-  res.cookie(`${config.SESSION_COOKIE_PREFIX}.session_token`, "", {
-    httpOnly: true,
-    secure: config.cookieSecure,
-    sameSite: "lax",
-    path: "/",
-    maxAge: 0,
-  })
-  setOtpCookie(res, challengeId)
 
   res.json({
     status: "email_otp",
-    maskedEmail: maskEmail(user.email),
+    maskedEmail,
     emailVerified: Boolean(user.emailVerified),
     expiresInSeconds: OTP_TTL_SECONDS,
     resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
@@ -292,6 +354,7 @@ emailOtpRouter.post("/verify", otpVerifyLimiter, async (req: Request, res: Respo
       id: string
       user_id: string
       email: string
+      purpose: string
       code_hash: string
       attempts: number
       max_attempts: number
@@ -332,9 +395,10 @@ emailOtpRouter.post("/verify", otpVerifyLimiter, async (req: Request, res: Respo
       id: string
       email: string
       emailVerified: boolean
+      suspended_at: Date | null
       discord_user_id: string | null
     }>(
-      `SELECT u."id", u."email", u."emailVerified", d."discord_user_id"
+      `SELECT u."id", u."email", u."emailVerified", u."suspended_at", d."discord_user_id"
        FROM "user" u
        LEFT JOIN "discord_profiles" d ON d."user_id" = u."id"
        WHERE u."id" = $1 LIMIT 1`,
@@ -344,12 +408,15 @@ emailOtpRouter.post("/verify", otpVerifyLimiter, async (req: Request, res: Respo
     if (!user) {
       return { ok: false as const, status: 401, code: "USER_NOT_FOUND", error: "Account not found." }
     }
+    if (user.suspended_at) {
+      return { ok: false as const, status: 403, code: "ACCOUNT_SUSPENDED", error: "This account is suspended. Contact support." }
+    }
 
-    return { ok: true as const, user }
+    return { ok: true as const, user, purpose: ch.purpose }
   })
 
   if (!outcome.ok) {
-    if (outcome.code === "OTP_LOCKED" || outcome.code === "OTP_INVALID") {
+    if (outcome.code === "OTP_LOCKED" || outcome.code === "OTP_INVALID" || outcome.code === "ACCOUNT_SUSPENDED") {
       clearOtpCookie(res)
     }
     res.status(outcome.status).json({ error: outcome.error, code: outcome.code })
@@ -362,7 +429,7 @@ emailOtpRouter.post("/verify", otpVerifyLimiter, async (req: Request, res: Respo
     email: outcome.user.email,
     emailVerified: Boolean(outcome.user.emailVerified),
     discordUserId: outcome.user.discord_user_id,
-    authMethod: "password+email_otp",
+    authMethod: outcome.purpose === "discord_login" ? "discord+email_otp" : "password+email_otp",
     mfaVerified: true,
     ipAddress,
     userAgent,

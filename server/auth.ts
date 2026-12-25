@@ -513,7 +513,7 @@ export async function issueBetterAuthSession(
     email: string
     emailVerified: boolean
     discordUserId?: string | null
-    authMethod: "discord" | "discord+mfa" | "password+email_otp"
+    authMethod: "discord" | "discord+mfa" | "discord+email_otp" | "password+email_otp"
     mfaVerified: boolean
     ipAddress?: string | null
     userAgent?: string | null
@@ -568,9 +568,11 @@ export async function issueBetterAuthSession(
     method:
       params.authMethod === "discord+mfa"
         ? "Discord & Authenticator MFA"
-        : params.authMethod === "password+email_otp"
-          ? "Email, Password & Verification Code"
-          : "Discord OAuth",
+        : params.authMethod === "discord+email_otp"
+          ? "Discord & Email Verification Code"
+          : params.authMethod === "password+email_otp"
+            ? "Email, Password & Verification Code"
+            : "Discord OAuth",
     ipAddress: params.ipAddress ?? null,
     discordUserId: params.discordUserId ?? (await getDiscordUserIdForUser(params.userId)),
   })

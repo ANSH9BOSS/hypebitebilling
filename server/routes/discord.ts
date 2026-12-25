@@ -22,7 +22,6 @@ import {
   saveGuildMembershipStatus,
 } from "../lib/discord-guild.ts"
 import { buildSafeUrl, sanitizeReturnTo } from "../lib/redirect.ts"
-import { isStaffRole } from "../lib/roles.ts"
 import {
   decryptSecret,
   generateId,
@@ -36,6 +35,7 @@ import {
 } from "../lib/security.ts"
 import { isSessionRecent, requireAuth } from "../middleware/auth.ts"
 import { enqueueNotification, enqueueSecurityEventAlert } from "../notifications/outbox.ts"
+import { createAndSendLoginOtpChallenge } from "./email-otp.ts"
 
 export const discordRouter = Router()
 
@@ -389,12 +389,14 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
   // Step 3a: Match returning users strictly by Discord user ID
   const { rows: existingAccountRows } = await getPool().query<{
     userId: string
+    name: string
     email: string
     emailVerified: boolean
     role: string
     twoFactorEnabled: boolean
+    suspended_at: Date | null
   }>(
-    `SELECT u."id" AS "userId", u."email", u."emailVerified", u."role", u."twoFactorEnabled"
+    `SELECT u."id" AS "userId", u."name", u."email", u."emailVerified", u."role", u."twoFactorEnabled", u."suspended_at"
      FROM "account" a
      JOIN "user" u ON u."id" = a."userId"
      WHERE a."providerId" = 'discord' AND a."accountId" = $1
@@ -404,6 +406,12 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
 
   if (existingAccountRows[0]) {
     const existing = existingAccountRows[0]
+    // Block suspended accounts immediately before updating profiles or calling guild join
+    if (existing.suspended_at) {
+      res.redirect(302, buildSafeUrl("/login", { error: "account_suspended" }))
+      return
+    }
+
     // Update scope & profile metadata (do NOT persist long-term OAuth tokens for guild join)
     await getPool().query(
       `UPDATE "account"
@@ -434,43 +442,37 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
       ]
     )
 
-    // Skip repeated guild join work if membership is already confirmed
-    const currentGuildStatus = await getStoredGuildStatus(existing.userId)
-    if (currentGuildStatus !== "joined" && currentGuildStatus !== "already_member" && currentGuildStatus !== "banned") {
-      const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
-      await saveGuildMembershipStatus(existing.userId, joinResult)
+    // Skip repeated guild join work if membership is already confirmed; never block login on failure
+    try {
+      const currentGuildStatus = await getStoredGuildStatus(existing.userId)
+      if (currentGuildStatus !== "joined" && currentGuildStatus !== "already_member" && currentGuildStatus !== "banned") {
+        const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+        await saveGuildMembershipStatus(existing.userId, joinResult)
+      }
+    } catch (err) {
+      console.error("[discord] guild join check failed (non-blocking):", (err as Error).message)
     }
 
-    // Block suspended accounts from signing in via Discord OAuth
-    const { rows: suspRows } = await getPool().query<{ suspended_at: Date | null }>(
-      `SELECT "suspended_at" FROM "user" WHERE "id" = $1 LIMIT 1`,
-      [existing.userId]
-    )
-    if (suspRows[0]?.suspended_at) {
-      res.redirect(302, buildSafeUrl("/login", { error: "account_suspended" }))
-      return
-    }
-
-    // Staff or MFA-enabled users must still pass authenticator MFA before getting a full session
+    // Accounts with Authenticator MFA enabled -> Authenticator challenge
     if (existing.twoFactorEnabled) {
       await createPendingMfaChallenge({ userId: existing.userId, returnTo, res })
       res.redirect(302, buildSafeUrl("/login", { mfa: "1", email: existing.email, next: returnTo }))
       return
     }
 
-    await issueBetterAuthSession(res, {
+    // All other existing linked accounts (customers AND owners without 2FA) -> mandatory 6-digit Email OTP
+    const { maskedEmail } = await createAndSendLoginOtpChallenge({
+      res,
       userId: existing.userId,
       email: existing.email,
-      emailVerified: existing.emailVerified,
-      discordUserId: profile.id,
-      authMethod: "discord",
-      mfaVerified: false,
+      name: existing.name,
+      emailVerified: Boolean(existing.emailVerified),
+      role: existing.role,
+      purpose: "discord_login",
       ipAddress,
       userAgent,
     })
-
-    const needsOnboarding = !existing.emailVerified || isStaffRole(existing.role)
-    res.redirect(302, needsOnboarding ? buildSafeUrl("/onboarding", { next: returnTo }) : returnTo)
+    res.redirect(302, buildSafeUrl("/login", { otp: "1", email: maskedEmail, next: returnTo }))
     return
   }
 
@@ -549,8 +551,12 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
   }
 
   // Attempt automatic guild join (never blocks first-time Discord signup)
-  const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
-  await saveGuildMembershipStatus(newUserId, joinResult)
+  try {
+    const joinResult = await joinDiscordGuild(profile.id, tokens.access_token, { grantedScope: scope })
+    await saveGuildMembershipStatus(newUserId, joinResult)
+  } catch (err) {
+    console.error("[discord] first-time guild join failed (non-blocking):", (err as Error).message)
+  }
 
   await enqueueNotification({
     idempotencyKey: `auth:welcome_dm:${newUserId}:${profile.id}`,

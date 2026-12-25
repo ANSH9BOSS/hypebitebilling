@@ -482,6 +482,10 @@ export const previewAdapter: StorefrontApiAdapter = {
     }
   },
 
+  async verifyPendingMfa(code): Promise<AuthStepResponse> {
+    return this.verifyEmailOtp(code)
+  },
+
   async resendEmailOtp() {
     await delay(250)
     return { resendCooldownSeconds: 45 }

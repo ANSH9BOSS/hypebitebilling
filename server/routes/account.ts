@@ -867,6 +867,41 @@ accountRouter.post("/mfa/confirm", mfaLimiter, requireAuth, async (req, res) => 
 })
 
 // POST /api/account/mfa/verify-pending — Complete MFA after Discord OAuth for staff / MFA-enabled accounts
+// GET /api/account/mfa/pending — inspect whether the current browser holds a live post-Discord MFA challenge
+accountRouter.get("/mfa/pending", async (req, res) => {
+  const cookies = parseCookieHeader(req.headers.cookie)
+  const challengeToken = cookies[PENDING_MFA_COOKIE]
+  if (!challengeToken) {
+    res.json({ pending: false })
+    return
+  }
+  const { rows } = await getPool().query<{
+    id: string
+    return_to: string
+    email: string
+    suspended_at: Date | null
+  }>(
+    `SELECT c."id", c."return_to", u."email", u."suspended_at"
+     FROM "pending_mfa_challenges" c
+     JOIN "user" u ON u."id" = c."user_id"
+     WHERE c."cookie_token_hash" = $1 AND c."expires_at" > now()
+     LIMIT 1`,
+    [sha256Hex(challengeToken)]
+  )
+  const ch = rows[0]
+  if (!ch || ch.suspended_at) {
+    clearHttpOnlyCookie(res, PENDING_MFA_COOKIE)
+    res.json({ pending: false, ...(ch?.suspended_at ? { error: "account_suspended" } : {}) })
+    return
+  }
+  res.json({
+    pending: true,
+    maskedEmail: maskEmail(ch.email),
+    email: ch.email,
+    returnTo: ch.return_to,
+  })
+})
+
 accountRouter.post("/mfa/verify-pending", mfaLimiter, async (req, res) => {
   const parsed = z.object({ code: z.string().regex(/^\d{6}$/) }).safeParse(req.body)
   if (!parsed.success) {
@@ -887,8 +922,9 @@ accountRouter.post("/mfa/verify-pending", mfaLimiter, async (req, res) => {
     return_to: string
     email: string
     emailVerified: boolean
+    suspended_at: Date | null
   }>(
-    `SELECT c."id", c."user_id", c."return_to", u."email", u."emailVerified"
+    `SELECT c."id", c."user_id", c."return_to", u."email", u."emailVerified", u."suspended_at"
      FROM "pending_mfa_challenges" c
      JOIN "user" u ON u."id" = c."user_id"
      WHERE c."cookie_token_hash" = $1 AND c."expires_at" > now()
@@ -899,6 +935,12 @@ accountRouter.post("/mfa/verify-pending", mfaLimiter, async (req, res) => {
   if (!challenge) {
     clearHttpOnlyCookie(res, PENDING_MFA_COOKIE)
     res.status(401).json({ error: "Verification session expired. Sign in again.", code: "CHALLENGE_EXPIRED" })
+    return
+  }
+  if (challenge.suspended_at) {
+    await getPool().query(`DELETE FROM "pending_mfa_challenges" WHERE "id" = $1`, [challenge.id])
+    clearHttpOnlyCookie(res, PENDING_MFA_COOKIE)
+    res.status(403).json({ error: "This account is suspended. Contact support.", code: "ACCOUNT_SUSPENDED" })
     return
   }
 

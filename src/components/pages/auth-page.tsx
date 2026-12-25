@@ -65,6 +65,23 @@ function queryErrorNotice(code: string | null): { title: string; body: string } 
         title: "Discord sign-in unavailable",
         body: "Discord sign-in is not configured on this server.",
       }
+    case "discord_conflict":
+    case "discord_already_linked":
+      return {
+        title: "Discord account already linked",
+        body: "This Discord account is already linked to another HypeBite account.",
+      }
+    case "discord_signup_failed":
+    case "discord_link_failed":
+      return {
+        title: "Discord sign-in failed",
+        body: "We could not finish creating or linking your Discord account. Please try again.",
+      }
+    case "discord_account_mismatch":
+      return {
+        title: "Wrong Discord account",
+        body: "Please authorize the same Discord account linked to your HypeBite profile.",
+      }
     default:
       return null
   }
@@ -85,11 +102,32 @@ export function AuthPage({
     return "signin"
   }
 
-  const [urlError] = React.useState<string | null>(() => {
-    if (typeof window === "undefined") return null
-    return new URLSearchParams(window.location.search).get("error")
+  const [urlParamsSnapshot] = React.useState(() => {
+    if (typeof window === "undefined") {
+      return {
+        error: null as string | null,
+        mfa: false,
+        otp: false,
+        linkDiscord: false,
+        email: "",
+      }
+    }
+    const sp = new URLSearchParams(window.location.search)
+    return {
+      error: sp.get("error"),
+      mfa: sp.get("mfa") === "1",
+      otp: sp.get("otp") === "1",
+      linkDiscord: sp.get("link_discord") === "1",
+      email: sp.get("email") ?? "",
+    }
   })
-  const urlNotice = queryErrorNotice(urlError)
+  const [urlNotice, setUrlNotice] = React.useState<{ title: string; body: string } | null>(() =>
+    queryErrorNotice(urlParamsSnapshot.error)
+  )
+  const [challengeExpired, setChallengeExpired] = React.useState(false)
+  const initialDiscordMfa = !storefrontApi.isPreviewMode && urlParamsSnapshot.mfa
+  const initialDiscordOtp = !storefrontApi.isPreviewMode && urlParamsSnapshot.otp
+  const initialLinkDiscord = !storefrontApi.isPreviewMode && urlParamsSnapshot.linkDiscord
 
   const [view, setView] = React.useState<AuthView>(initialView)
   const [error, setError] = React.useState<string | null>(null)
@@ -102,15 +140,83 @@ export function AuthPage({
 
   // Email verification state
   const [emailCode, setEmailCode] = React.useState("")
-  const [codeMode, setCodeMode] = React.useState<"totp" | "email_otp">("totp")
-  const [maskedEmail, setMaskedEmail] = React.useState<string>("")
+  const [codeMode, setCodeMode] = React.useState<"totp" | "discord_mfa" | "email_otp">(
+    initialDiscordMfa ? "discord_mfa" : initialDiscordOtp ? "email_otp" : "totp"
+  )
+  const [maskedEmail, setMaskedEmail] = React.useState<string>(
+    initialDiscordOtp || initialDiscordMfa ? urlParamsSnapshot.email : ""
+  )
   const [resendMessage, setResendMessage] = React.useState<string | null>(null)
 
   // Discord username input (preview convenience only)
   const [discordHandle, setDiscordHandle] = React.useState("")
 
   const pendingUserRef = React.useRef<AuthUser | null>(user)
-  const codeModeRef = React.useRef<"totp" | "email_otp">("totp")
+  const codeModeRef = React.useRef<"totp" | "discord_mfa" | "email_otp">(
+    initialDiscordMfa ? "discord_mfa" : initialDiscordOtp ? "email_otp" : "totp"
+  )
+
+  const startAtCode = React.useMemo(() => {
+    if (challengeExpired) return null
+    if (initialDiscordMfa) {
+      return {
+        email: urlParamsSnapshot.email,
+        codeDescription:
+          "Enter the 6-digit code from your authenticator app to finish signing in with Discord.",
+      }
+    }
+    if (initialDiscordOtp) {
+      return {
+        email: urlParamsSnapshot.email,
+        codeDescription: `Enter the 6-digit verification code sent to ${maskedEmail || urlParamsSnapshot.email || "your email"} to finish signing in with Discord.`,
+      }
+    }
+    return null
+  }, [challengeExpired, initialDiscordMfa, initialDiscordOtp, maskedEmail, urlParamsSnapshot.email])
+
+  // Verify live server-side pending challenge cookie when arriving from Discord callback (?mfa=1 / ?otp=1)
+  React.useEffect(() => {
+    if (storefrontApi.isPreviewMode) return
+    if (initialDiscordMfa) {
+      void fetch("/api/account/mfa/pending", { credentials: "include" })
+        .then((r) => r.json())
+        .then((data: { pending?: boolean; error?: string; email?: string }) => {
+          if (!data.pending) {
+            setChallengeExpired(true)
+            codeModeRef.current = "totp"
+            setCodeMode("totp")
+            setUrlNotice(
+              data.error === "account_suspended"
+                ? queryErrorNotice("account_suspended")
+                : {
+                    title: "Verification session expired",
+                    body: "Your Discord verification session expired. Please click Continue with Discord again.",
+                  }
+            )
+          } else if (data.email) {
+            setMaskedEmail(data.email)
+          }
+        })
+        .catch(() => undefined)
+    } else if (initialDiscordOtp) {
+      void fetch("/api/auth/otp/pending", { credentials: "include" })
+        .then((r) => r.json())
+        .then((data: { pending?: boolean; maskedEmail?: string }) => {
+          if (!data.pending) {
+            setChallengeExpired(true)
+            codeModeRef.current = "totp"
+            setCodeMode("totp")
+            setUrlNotice({
+              title: "Verification code expired",
+              body: "Your Discord email verification session expired. Please click Continue with Discord again.",
+            })
+          } else if (data.maskedEmail) {
+            setMaskedEmail(data.maskedEmail)
+          }
+        })
+        .catch(() => undefined)
+    }
+  }, [initialDiscordMfa, initialDiscordOtp])
 
   const routeStep = React.useCallback(
     (nextUser: AuthUser, nextStep: NextAuthStep) => {
@@ -225,8 +331,12 @@ export function AuthPage({
 
         {view === "signin" && (
           <SplitField
+            key={challengeExpired ? "expired" : initialDiscordMfa ? "discord-mfa" : initialDiscordOtp ? "discord-otp" : "signin"}
             glass
             logo={<HypeBiteMark className="size-10" />}
+            defaultEmail={initialLinkDiscord ? urlParamsSnapshot.email : ""}
+            emailReadOnly={initialLinkDiscord && Boolean(urlParamsSnapshot.email)}
+            startAtCode={startAtCode}
             banner={
               urlNotice ? (
                 <div
@@ -237,6 +347,19 @@ export function AuthPage({
                   <div>
                     <p className="font-semibold">{urlNotice.title}</p>
                     <p className="mt-0.5 leading-snug opacity-90">{urlNotice.body}</p>
+                  </div>
+                </div>
+              ) : initialLinkDiscord ? (
+                <div
+                  role="status"
+                  className="mb-4 flex items-start gap-2.5 rounded-xl border border-silver/35 bg-surface-subtle px-3.5 py-3 text-left text-xs text-foreground"
+                >
+                  <DiscordIcon className="mt-0.5 size-4 shrink-0 text-discord" />
+                  <div>
+                    <p className="font-semibold">Link Discord to your account</p>
+                    <p className="mt-0.5 leading-snug text-muted-foreground">
+                      An account already exists for {urlParamsSnapshot.email || "this email"}. Sign in below to confirm linking your Discord account.
+                    </p>
                   </div>
                 </div>
               ) : undefined
@@ -282,8 +405,18 @@ export function AuthPage({
             onBackToPassword={() => {
               setError(null)
               setResendMessage(null)
+              setChallengeExpired(true)
               if (codeModeRef.current === "email_otp") {
                 void storefrontApi.cancelEmailOtp()
+              }
+              codeModeRef.current = "totp"
+              setCodeMode("totp")
+              if (typeof window !== "undefined") {
+                const sp = new URLSearchParams(window.location.search)
+                sp.delete("mfa")
+                sp.delete("otp")
+                const qs = sp.toString()
+                window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`)
               }
             }}
             onPassword={async ({ email, password }) => {
@@ -337,7 +470,9 @@ export function AuthPage({
                 const res =
                   codeModeRef.current === "email_otp"
                     ? await storefrontApi.verifyEmailOtp(code)
-                    : await storefrontApi.verifyMfa(code)
+                    : codeModeRef.current === "discord_mfa"
+                      ? await storefrontApi.verifyPendingMfa(code)
+                      : await storefrontApi.verifyMfa(code)
                 pendingUserRef.current = res.user
                 onUserUpdated(res.user)
                 return { ok: true }
@@ -351,6 +486,26 @@ export function AuthPage({
             onDone={() => {
               const latest = pendingUserRef.current
               if (!latest) return
+              if (initialLinkDiscord && !storefrontApi.isPreviewMode) {
+                void fetch("/api/auth/discord/link-existing", {
+                  method: "POST",
+                  credentials: "include",
+                  headers: { "Content-Type": "application/json" },
+                })
+                  .then(async (r) => {
+                    const data = (await r.json().catch(() => ({}))) as { ok?: boolean; next?: string; error?: string }
+                    if (!r.ok) {
+                      setError(data.error ?? "Could not link Discord account.")
+                      return
+                    }
+                    const refreshed = (await storefrontApi.getSession()) ?? latest
+                    onAuthComplete(refreshed, data.next || destination)
+                  })
+                  .catch(() => {
+                    setError("Could not link Discord account. Please try again.")
+                  })
+                return
+              }
               if (!latest.emailVerified) {
                 setView("verify_email")
                 return

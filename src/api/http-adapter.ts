@@ -256,6 +256,14 @@ export const httpAdapter: StorefrontApiAdapter = {
     return fetchAuthStep()
   },
 
+  async verifyPendingMfa(code) {
+    await apiFetch<{ ok: true; next?: string }>("/api/account/mfa/verify-pending", {
+      method: "POST",
+      body: JSON.stringify({ code: code.trim() }),
+    })
+    return fetchAuthStep()
+  },
+
   async verifyEmailOtp(code) {
     await apiFetch<{ ok: true }>("/api/auth/otp/verify", {
       method: "POST",

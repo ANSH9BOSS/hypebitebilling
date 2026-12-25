@@ -243,6 +243,7 @@ export interface StorefrontApiAdapter {
   signUp(input: { name: string; email: string; password: string }): Promise<AuthStepResponse>
   verifyEmail(code: string): Promise<AuthStepResponse>
   verifyMfa(code: string): Promise<AuthStepResponse>
+  verifyPendingMfa(code: string): Promise<AuthStepResponse>
   verifyEmailOtp(code: string): Promise<AuthStepResponse>
   resendEmailOtp(): Promise<{ maskedEmail?: string; resendCooldownSeconds?: number }>
   cancelEmailOtp(): Promise<void>

@@ -164,14 +164,13 @@ export default function App() {
     async (signedInUser: AuthUser, destination: string) => {
       setUser(signedInUser)
       try {
-        const list = await storefrontApi.listInvoices()
-        setInvoices(list)
+        await refreshAuthState()
       } catch {
-        // Ignore transient list fetch failure during redirect
+        // Ignore transient fetch failure during redirect
       }
       navigate(destination, { replace: true })
     },
-    [navigate]
+    [navigate, refreshAuthState]
   )
 
   const handleSignOut = React.useCallback(async () => {
