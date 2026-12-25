@@ -56,6 +56,7 @@ import { AdminServerCreateWizard } from "./server-create-wizard"
 import { AdminAutomationCenterView } from "./automation-center-view"
 import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
 import { AdminLifecycleSectionView, AdminWalletView } from "./lifecycle-views"
+import { AdminModificationsView } from "./modifications-admin-views"
 import { AdminContactInquiriesView, AdminPoliciesManager } from "./policies-admin-view"
 import {
   AdminPterodactylAccountsView,
@@ -119,6 +120,10 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Suspended Services", to: "/admin/suspended-services", icon: Lock },
       { label: "Hourly Lab", to: "/admin/hourly-lab", icon: Clock },
       { label: "Background Jobs", to: "/admin/background-jobs", icon: RefreshCw },
+      { label: "Upgrades", to: "/admin/upgrades", icon: Layers },
+      { label: "Downgrades", to: "/admin/downgrades", icon: Layers },
+      { label: "Migrations", to: "/admin/migrations", icon: MapPin },
+      { label: "Mod History", to: "/admin/modification-history", icon: Clock },
     ],
   },
   {
@@ -363,9 +368,13 @@ export default function AdminApp({
       "/admin/suspended-services": "/api/admin/lifecycle/overview",
       "/admin/hourly-lab": "/api/admin/lifecycle/overview",
       "/admin/background-jobs": "/api/admin/lifecycle/overview",
+      "/admin/upgrades": "/api/admin/modifications/overview",
+      "/admin/downgrades": "/api/admin/modifications/overview",
+      "/admin/migrations": "/api/admin/modifications/overview",
+      "/admin/modification-history": "/api/admin/modifications/overview",
+      "/admin/products/addons": "/api/admin/modifications/overview",
       "/admin/products": "/api/admin/plans",
       "/admin/products/categories": "/api/admin/categories",
-      "/admin/products/addons": "/api/admin/addons",
       "/admin/products/history": "/api/admin/catalog/history",
       "/admin/products/import": "/api/admin/plans",
       "/admin/products/plans": "/api/admin/plans",
@@ -783,6 +792,16 @@ export default function AdminApp({
             <AdminLifecycleSectionView mode="hourly" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/background-jobs" ? (
             <AdminLifecycleSectionView mode="jobs" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/upgrades" ? (
+            <AdminModificationsView mode="upgrades" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/downgrades" ? (
+            <AdminModificationsView mode="downgrades" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/migrations" ? (
+            <AdminModificationsView mode="migrations" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/modification-history" ? (
+            <AdminModificationsView mode="history" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/products/addons" ? (
+            <AdminModificationsView mode="addons" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/pterodactyl/accounts" ? (
             <AdminPterodactylAccountsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/pterodactyl/sync" ? (

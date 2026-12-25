@@ -29,6 +29,7 @@ import { apiJson } from "../../lib/auth-client"
 import { openPterodactylSso } from "../../lib/pterodactyl-sso"
 import { RouteLink } from "../../router"
 import { DashboardShell, type DashboardShellUser } from "./dashboard-shell"
+import { ServerModificationTab } from "./server-modifications-tabs"
 
 export type ServerMgmtTab =
   | "overview"
@@ -39,6 +40,11 @@ export type ServerMgmtTab =
   | "subusers"
   | "settings"
   | "billing"
+  | "upgrade"
+  | "downgrade"
+  | "addons"
+  | "migration"
+  | "history"
   | "activity"
 
 interface ServiceOverview {
@@ -188,6 +194,11 @@ const TABS: Array<{ id: ServerMgmtTab; label: string; suffix: string; icon: Reac
   { id: "subusers", label: "Subusers", suffix: "/subusers", icon: Users },
   { id: "settings", label: "Settings", suffix: "/settings", icon: Settings },
   { id: "billing", label: "Billing", suffix: "/billing", icon: CreditCard },
+  { id: "upgrade", label: "Upgrade", suffix: "/upgrade", icon: HardDrive },
+  { id: "downgrade", label: "Downgrade", suffix: "/downgrade", icon: HardDrive },
+  { id: "addons", label: "Add-ons", suffix: "/addons", icon: Database },
+  { id: "migration", label: "Migration", suffix: "/migration", icon: Network },
+  { id: "history", label: "Mod History", suffix: "/history", icon: Activity },
   { id: "activity", label: "Activity", suffix: "/activity", icon: Activity },
 ]
 
@@ -1726,6 +1737,10 @@ export function ServerManagementView({
                 )}
               </div>
             </div>
+          )}
+
+          {(activeTab === "upgrade" || activeTab === "downgrade" || activeTab === "addons" || activeTab === "migration" || activeTab === "history") && (
+            <ServerModificationTab serviceId={serviceId} mode={activeTab} onChanged={() => void loadOverview()} />
           )}
 
           {/* ACTIVITY */}

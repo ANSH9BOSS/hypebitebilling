@@ -85,6 +85,26 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
     const created: string[] = []
     for (const s of rows) {
       const periodKey = buildBillingPeriodKey(new Date(s.renewal_at), s.billing_cycle)
+      // Include active recurring resource add-ons in renewal invoice total
+      const { rows: addonRows } = await client.query<{ addon_name: string; qty: number; unit_price_paise: number }>(
+        `SELECT "addon_name","qty","unit_price_paise" FROM "service_addons"
+         WHERE "service_id" = $1 AND "status" = 'active' AND "renewal_behavior" = 'recurring'`,
+        [s.id]
+      )
+      const addonTotalPaise = addonRows.reduce((sum, a) => sum + Number(a.unit_price_paise) * Number(a.qty), 0)
+      const totalRenewalPaise = Number(s.renewal_price_paise ?? 0) + addonTotalPaise
+      const lineItems = [
+        {
+          description: `${s.service_name} — Renewal`,
+          detail: `${s.billing_cycle || "monthly"} billing · ${s.location}`,
+          amountPaise: s.renewal_price_paise,
+        },
+        ...addonRows.map((a) => ({
+          description: `Add-on: ${a.addon_name} × ${a.qty}`,
+          detail: "Recurring add-on",
+          amountPaise: Number(a.unit_price_paise) * Number(a.qty),
+        })),
+      ]
       const seqRes = await client.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
       const invoiceId = generateId()
       const invoiceNumber = `HB-${seqRes.rows[0].num}`
@@ -123,14 +143,8 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
           s.plan_id,
           `${s.service_name} (Renewal)`,
           JSON.stringify({ source: "renewal", serviceId: s.id, periodKey, cycle: s.billing_cycle }),
-          JSON.stringify([
-            {
-              description: `${s.service_name} — Renewal`,
-              detail: `${s.billing_cycle || "monthly"} billing · ${s.location}`,
-              amountPaise: s.renewal_price_paise,
-            },
-          ]),
-          s.renewal_price_paise,
+          JSON.stringify(lineItems),
+          totalRenewalPaise,
           s.email,
           s.name,
           s.renewal_at,

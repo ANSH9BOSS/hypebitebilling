@@ -5,6 +5,7 @@ import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { addBillingCycle } from "../jobs/renewal-scheduler.ts"
 import { creditWallet } from "../lib/automation.ts"
+import { applyPaidModificationTx } from "../lib/server-modifications.ts"
 import { canAutoReactivateOnPayment } from "../lib/pterodactyl-client.ts"
 import {
   createCashfreeOrder,
@@ -297,6 +298,12 @@ export async function applyVerifiedCashfreePayment(input: {
           referenceId: inv.id,
           description: `Wallet deposit via Cashfree (${inv.invoice_number})`,
         })
+      } else if (
+        (invMeta[0]?.invoice_kind === "upgrade" || invMeta[0]?.invoice_kind === "addon" || invMeta[0]?.invoice_kind === "cycle_change") &&
+        (invMeta[0].selection_json as { planChangeId?: string } | null)?.planChangeId
+      ) {
+        const pcId = String((invMeta[0].selection_json as { planChangeId?: string }).planChangeId)
+        await applyPaidModificationTx(client, pcId, inv.id)
       } else if (invMeta[0]?.invoice_kind === "hourly_extension" && invMeta[0].service_id) {
         const extHours = Math.max(1, Math.min(24, Number(invMeta[0].selection_json?.hours ?? 1)))
         const { rows: hRows } = await client.query<{

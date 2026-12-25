@@ -56,7 +56,7 @@ export async function expirePendingCheckoutInvoices(
          JOIN "invoices" i ON i."id" = po."invoice_id"
          WHERE i."status" = 'awaiting_payment'
            AND COALESCE(i."invoice_kind", 'checkout') = 'checkout'
-           AND COALESCE(i."invoice_kind", 'checkout') NOT IN ('renewal', 'wallet_deposit', 'hourly_extension')
+           AND COALESCE(i."invoice_kind", 'checkout') NOT IN ('renewal', 'wallet_deposit', 'hourly_extension', 'upgrade', 'addon', 'migration', 'cycle_change')
            AND i."created_at" < now() - ($1::int * interval '1 minute')
            AND po."status" IN ('created', 'active')
            AND po."environment" = $2

@@ -18,6 +18,7 @@ import { AnnouncementsView } from "./components/dashboard/announcements-view"
 import { DashboardOverview } from "./components/dashboard/dashboard-overview"
 import { QuotesView } from "./components/dashboard/quotes-view"
 import { ServerManagementView, type ServerMgmtTab } from "./components/dashboard/server-management"
+import { AddonsMarketplaceView } from "./components/dashboard/addons-view"
 import { ServicesView } from "./components/dashboard/services-view"
 import { WalletView } from "./components/dashboard/wallet-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
@@ -423,6 +424,16 @@ export default function App() {
       )
     }
 
+    if (pathname === "/dashboard/addons") {
+      return (
+        <AddonsMarketplaceView
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
     if (pathname === "/dashboard/services") {
       return (
         <ServicesView
@@ -446,6 +457,11 @@ export default function App() {
         subusers: "subusers",
         settings: "settings",
         billing: "billing",
+        upgrade: "upgrade",
+        downgrade: "downgrade",
+        addons: "addons",
+        migration: "migration",
+        history: "history",
         activity: "activity",
       }
       const activeTab: ServerMgmtTab = rawSub ? validTabs[rawSub] ?? "overview" : "overview"

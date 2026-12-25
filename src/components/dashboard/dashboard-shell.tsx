@@ -6,6 +6,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  Package,
   Plus,
   ReceiptText,
   Server,
@@ -179,6 +180,12 @@ export function DashboardShell({
       to: "/dashboard/wallet",
       icon: Wallet,
       match: (p) => p.startsWith("/dashboard/wallet"),
+    },
+    {
+      label: "Add-ons",
+      to: "/dashboard/addons",
+      icon: Package,
+      match: (p) => p.startsWith("/dashboard/addons"),
     },
     {
       label: "Quotes",
