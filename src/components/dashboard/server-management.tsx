@@ -776,10 +776,10 @@ export function ServerManagementView({
         <span>Back to services</span>
       </RouteLink>
 
-      {/* Scrollable sub-route navigation tabs */}
+      {/* Sub-route navigation tabs — wraps cleanly with zero clipped tabs or scrollbar */}
       <nav
         aria-label="Server management sections"
-        className="mb-6 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1.5"
+        className="mb-6 flex flex-wrap gap-1 rounded-2xl border border-border bg-card p-1.5"
       >
         {TABS.map((t) => {
           const Icon = t.icon

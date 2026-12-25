@@ -93,7 +93,7 @@ function handlePteroError(err: unknown, res: Response): void {
   const e = err as { code?: string; status?: number; message?: string }
   if (e.code === "PTERO_CLIENT_NOT_CONFIGURED") {
     res.status(503).json({
-      error: "Live Pterodactyl controls are not connected yet. Configure PTERODACTYL_PANEL_URL and PTERODACTYL_CLIENT_KEY on the VPS.",
+      error: "Live Pterodactyl controls are temporarily unavailable. Please use Open Panel or try again shortly.",
       code: "PTERO_CLIENT_NOT_CONFIGURED",
     })
     return
@@ -210,9 +210,19 @@ serviceMgmtRouter.get("/services/:serviceId/console/ws", requireAuth, async (req
   const ctx = req.authCtx!
   const svc = await loadOwnedService(String(req.params.serviceId ?? ""), ctx.user.id)
   if (!svc) { res.status(404).json({ error: "Service not found." }); return }
-  if (!svc.pterodactyl_server_identifier) { res.status(409).json({ error: "Server not linked to Pterodactyl." }); return }
+  if (!svc.pterodactyl_server_identifier && !svc.pterodactyl_server_id) {
+    res.status(409).json({ error: "Server not linked to Pterodactyl." })
+    return
+  }
   try {
-    const ws = await getServerWebsocketTicket(svc.pterodactyl_server_identifier)
+    if (isBridgeConfigured() && svc.pterodactyl_server_id) {
+      const ws = await callPteroBridge<{ socket: string; token: string }>("servers.websocket", {
+        serverId: svc.pterodactyl_server_id,
+      })
+      res.json({ socket: ws.socket, token: ws.token })
+      return
+    }
+    const ws = await getServerWebsocketTicket(svc.pterodactyl_server_identifier!)
     res.json({ socket: ws.socket, token: ws.token })
   } catch (err) {
     handlePteroError(err, res)
