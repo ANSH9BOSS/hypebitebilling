@@ -9,6 +9,73 @@ function inr(paise: unknown): string {
   return `₹${(n / 100).toLocaleString("en-IN", { minimumFractionDigits: n % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`
 }
 
+function renderInlineMd(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = []
+  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  let last = 0
+  let m: RegExpExecArray | null
+  let k = 0
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) nodes.push(text.slice(last, m.index))
+    const tok = m[0]
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      nodes.push(<strong key={k++} className="font-semibold text-foreground">{tok.slice(2, -2)}</strong>)
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      nodes.push(<code key={k++} className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[12px] text-foreground">{tok.slice(1, -1)}</code>)
+    }
+    last = re.lastIndex
+  }
+  if (last < text.length) nodes.push(text.slice(last))
+  return nodes
+}
+
+function KbMarkdownBody({ content }: { content: string }) {
+  const blocks: React.ReactNode[] = []
+  const parts = content.replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g)
+  let key = 0
+  for (const part of parts) {
+    if (part.startsWith("```") && part.endsWith("```")) {
+      const code = part.slice(3, -3).replace(/^[a-zA-Z0-9_-]*\n/, "")
+      blocks.push(
+        <pre key={key++} className="overflow-x-auto rounded-xl border border-border bg-background p-3.5 font-mono text-xs text-foreground">
+          <code>{code.trimEnd()}</code>
+        </pre>
+      )
+      continue
+    }
+    const paragraphs = part.split(/\n{2,}/)
+    for (const para of paragraphs) {
+      const trimmed = para.trim()
+      if (!trimmed) continue
+      const lines = trimmed.split("\n")
+      if (lines.length === 1 && lines[0].startsWith("## ")) {
+        blocks.push(<h3 key={key++} className="pt-2 text-base font-semibold text-foreground">{renderInlineMd(lines[0].slice(3))}</h3>)
+      } else if (lines.every((l) => l.startsWith("- "))) {
+        blocks.push(
+          <ul key={key++} className="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-foreground/90">
+            {lines.map((l, i) => <li key={i}>{renderInlineMd(l.slice(2))}</li>)}
+          </ul>
+        )
+      } else if (lines.every((l) => /^\d+\.\s/.test(l))) {
+        blocks.push(
+          <ol key={key++} className="list-decimal space-y-1.5 pl-5 text-sm leading-relaxed text-foreground/90">
+            {lines.map((l, i) => <li key={i}>{renderInlineMd(l.replace(/^\d+\.\s/, ""))}</li>)}
+          </ol>
+        )
+      } else {
+        blocks.push(
+          <div key={key++} className="space-y-1.5 text-sm leading-relaxed text-foreground/90">
+            {lines.map((l, i) => (
+              <p key={i}>{l.startsWith("## ") ? <strong className="text-base font-semibold text-foreground">{renderInlineMd(l.slice(3))}</strong> : renderInlineMd(l)}</p>
+            ))}
+          </div>
+        )
+      }
+    }
+  }
+  return <div className="space-y-3 border-t border-border pt-4">{blocks}</div>
+}
+
 export function KnowledgeBasePage({ slug }: { slug?: string | null }) {
   const [categories, setCategories] = React.useState<Array<Record<string, unknown>>>([])
   const [articles, setArticles] = React.useState<Array<Record<string, unknown>>>([])
@@ -64,9 +131,7 @@ export function KnowledgeBasePage({ slug }: { slug?: string | null }) {
               </span>
               <h2 className="text-2xl font-semibold text-foreground">{String(detail.article.title)}</h2>
               <p className="text-sm text-muted-foreground">{String(detail.article.summary)}</p>
-              <div className="whitespace-pre-wrap border-t border-border pt-4 text-sm leading-relaxed text-foreground/90 font-sans">
-                {String(detail.article.content_md)}
-              </div>
+              <KbMarkdownBody content={String(detail.article.content_md)} />
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs">
                 <span className="text-muted-foreground">Was this article helpful?</span>
                 <div className="flex gap-2">
