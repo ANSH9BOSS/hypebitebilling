@@ -210,9 +210,11 @@ for ATTEMPT in 1 2; do
     SHA="$(sha256sum "$FILEPATH" | awk '{print $1}')"
     printf '%s  %s\n' "$SHA" "$FILENAME" > "${FILEPATH}.sha256"
     chmod 600 "${FILEPATH}.sha256"
-    # Automatic integrity verification: decrypt stream + pg_restore --list (zero plaintext written!)
+    # Automatic integrity verification: verify SHA-256, full AES-256 decrypt (padding check), and pg_restore TOC (zero plaintext on disk)
+    # Drain remaining bytes after pg_restore --list reads the custom-format header to avoid SIGPIPE under pipefail.
     if (cd "$DB_DIR" && sha256sum -c "${FILENAME}.sha256" >/dev/null 2>&1) \
-      && openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -pass "file:${KEY_FILE}" -in "$FILEPATH" | pg_restore --list >/dev/null 2>&1; then
+      && openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -pass "file:${KEY_FILE}" -in "$FILEPATH" \
+         | (pg_restore --list >/dev/null 2>&1; rc=$?; cat >/dev/null; exit $rc); then
       SIZE="$(stat -c%s "$FILEPATH")"
       T1="$(date +%s%3N)"; DUR=$((T1 - T0))
       OFF_ST="$(run_offsite "$FILEPATH" "db")"
