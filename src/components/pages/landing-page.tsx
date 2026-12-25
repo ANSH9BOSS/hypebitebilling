@@ -24,6 +24,7 @@ import { useTheme } from "../../theme"
 import { DiscordIcon } from "../brand"
 import { HeatmapLogo } from "../ui/heatmap-logo"
 import { HB_EASE } from "../ui/motion-primitives"
+import { HomepageAnnouncementsSection } from "./announcements-public-page"
 
 interface LandingPageProps {
   isSignedIn: boolean
@@ -223,6 +224,22 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
   const [labTier, setLabTier] = React.useState<MinecraftTierId>("standard")
   const [labRamGb, setLabRamGb] = React.useState<number>(12)
   const [labHours, setLabHours] = React.useState<number>(6)
+  const [liveHero, setLiveHero] = React.useState<{
+    hero_headline?: string
+    hero_subcopy?: string
+    primary_cta_label?: string
+    primary_cta_href?: string
+    homepage_banner_text?: string
+  } | null>(null)
+
+  React.useEffect(() => {
+    void fetch("/api/public/hero")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { hero?: typeof liveHero } | null) => {
+        if (d?.hero?.hero_headline) setLiveHero(d.hero)
+      })
+      .catch(() => {})
+  }, [])
 
   const labTierMeta = MINECRAFT_TIERS[labTier]
   const labTotalPaise = computeHourlyLabTotalPaise(
@@ -243,21 +260,21 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
           {/* Copy column — heading & actions usable from the very first frame */}
           <div className="relative z-10 lg:col-span-6">
             <p className="font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground">
-              {HOSTING_LOCATIONS.join(" · ")}
+              {liveHero?.homepage_banner_text || HOSTING_LOCATIONS.join(" · ")}
             </p>
             <h1 className="mt-4 font-[family-name:var(--font-display)] text-4xl font-semibold leading-[1.04] tracking-[-0.035em] text-foreground sm:text-5xl lg:text-[4rem]">
-              HypeBite Hosting
+              {liveHero?.hero_headline || "HypeBite Hosting"}
             </h1>
             <p className="mt-4 max-w-md text-base leading-relaxed text-muted-foreground sm:text-lg">
-              Minecraft, game servers, Discord bots, and VPS hosting.
+              {liveHero?.hero_subcopy || "Minecraft, game servers, Discord bots, and VPS hosting."}
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <a
-                href="#choose-hosting"
+                href={liveHero?.primary_cta_href || "#choose-hosting"}
                 className="inline-flex min-h-12 items-center gap-2 whitespace-nowrap rounded-xl bg-primary px-6 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
-                <span>Browse hosting</span>
+                <span>{liveHero?.primary_cta_label || "Browse hosting"}</span>
                 <ArrowRight className="size-4" aria-hidden="true" />
               </a>
               <RouteLink
@@ -828,6 +845,8 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
           </div>
         </div>
       </section>
+
+      <HomepageAnnouncementsSection />
     </div>
   )
 }

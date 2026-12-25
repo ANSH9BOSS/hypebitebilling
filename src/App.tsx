@@ -22,6 +22,7 @@ import { ServicesView } from "./components/dashboard/services-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
 import { TicketsView } from "./components/dashboard/tickets-view"
 import { OwnerConsoleView } from "./components/owner/owner-console"
+import { AnnouncementsPublicPage } from "./components/pages/announcements-public-page"
 const AdminApp = React.lazy(() => import("./components/admin/admin-app"))
 import { apiJson, sanitizeNextPath, type MeResponse, type PendingDiscordPayload } from "./lib/auth-client"
 import { Footer } from "./components/layout/footer"
@@ -341,6 +342,15 @@ export default function App() {
           onSignOut={() => void handleSignOut()}
         />
       )
+    }
+
+    if (pathname === "/announcements" || pathname.startsWith("/announcements/")) {
+      const slug = pathname.startsWith("/announcements/") ? decodeURIComponent(pathname.slice("/announcements/".length)) : null
+      return <AnnouncementsPublicPage slug={slug} />
+    }
+
+    if (pathname === "/offers") {
+      return <AnnouncementsPublicPage offersOnly />
     }
 
     if (!storefrontApi.isPreviewMode && (pathname === "/admin" || pathname.startsWith("/admin/"))) {

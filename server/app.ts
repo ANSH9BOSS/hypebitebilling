@@ -12,6 +12,7 @@ import { attachRequestId, csrfOriginGuard, noStoreApiCache, pgRateLimit, redactS
 import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { adminRouter } from "./routes/admin.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
+import { adminCmsCatalogRouter, publicCmsRouter } from "./routes/cms-catalog.ts"
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
@@ -138,9 +139,11 @@ export function createApp() {
   app.use("/api", customerExtRouter)
   app.use("/api", serviceMgmtRouter)
   app.use("/api", dashboardRouter)
+  app.use("/api/admin", adminCmsCatalogRouter)
   app.use("/api/admin", adminRouter)
   app.use("/api/owner", ownerRouter)
   app.use("/api/owner", ownerOpsRouter)
+  app.use("/api", publicCmsRouter)
   app.use("/api", protectedRouter)
 
   // Unknown API routes return JSON 404 (never fall through to SPA HTML)

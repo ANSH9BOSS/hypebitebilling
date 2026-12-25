@@ -42,6 +42,12 @@ import { apiJson } from "../../lib/auth-client"
 import { RouteLink, useRouter } from "../../router"
 import { ThemeSwitcher } from "../../theme"
 import { HypeBiteWordmark } from "../brand"
+import {
+  AdminAnnouncementsManager,
+  AdminHeroEditor,
+  AdminProductsManager,
+  AdminSectionManager,
+} from "./cms-catalog-views"
 
 interface NavItem {
   label: string
@@ -101,8 +107,12 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Products",
     items: [
       { label: "Products", to: "/admin/products", icon: Box },
-      { label: "Categories", to: "/admin/categories", icon: Layers },
-      { label: "Pricing", to: "/admin/pricing", icon: Tag },
+      { label: "Categories", to: "/admin/products/categories", icon: Layers },
+      { label: "Plans", to: "/admin/products/plans", icon: Layers },
+      { label: "Bulk Pricing", to: "/admin/products/pricing", icon: Tag },
+      { label: "Add-ons", to: "/admin/products/addons", icon: Box },
+      { label: "Import Catalog", to: "/admin/products/import", icon: HardDrive },
+      { label: "History", to: "/admin/products/history", icon: Clock },
     ],
   },
   {
@@ -111,6 +121,8 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Website CMS", to: "/admin/website", icon: Globe },
       { label: "Hero Editor", to: "/admin/website/hero", icon: Globe },
       { label: "Announcements", to: "/admin/website/announcements", icon: Bell },
+      { label: "Sections", to: "/admin/website/sections", icon: Layers },
+      { label: "Branding", to: "/admin/website/branding", icon: Globe },
       { label: "Media", to: "/admin/website/media", icon: HardDrive },
       { label: "SEO", to: "/admin/website/seo", icon: Globe },
     ],
@@ -703,6 +715,19 @@ export default function AdminApp({
                 ]}
               />
             </div>
+          ) : pathname === "/admin/website/hero" ? (
+            <AdminHeroEditor onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/website/announcements" ? (
+            <AdminAnnouncementsManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/website/sections" ? (
+            <AdminSectionManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/products" ||
+            pathname === "/admin/products/plans" ||
+            pathname === "/admin/products/pricing" ||
+            pathname === "/admin/products/import" ||
+            pathname === "/admin/products/history" ||
+            pathname === "/admin/pricing" ? (
+            <AdminProductsManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : (
             <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
