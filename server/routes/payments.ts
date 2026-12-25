@@ -966,6 +966,17 @@ export async function cashfreeWebhookHandler(req: Request, res: Response): Promi
             typeof refObj.refund_note === "string" ? refObj.refund_note.slice(0, 200) : null,
           ]
         )
+        // On confirmed refund, reverse pending/approved referral commission (flag already-paid for Owner review)
+        if ((refStatus === "success" || refStatus === "processed") && ordRow[0]?.invoice_id) {
+          await pool.query(
+            `UPDATE "referral_commissions"
+             SET "status" = CASE WHEN "status" = 'paid' THEN 'flagged' ELSE 'reversed' END,
+                 "review_reason" = 'Reversed automatically due to gateway refund webhook.',
+                 "updated_at" = now()
+             WHERE "invoice_id" = $1 AND "status" IN ('pending','approved','paid')`,
+            [ordRow[0].invoice_id]
+          ).catch(() => undefined)
+        }
       }
       await pool.query(`UPDATE "webhook_events" SET "outcome" = 'refund_recorded', "processed_at" = now() WHERE "id" = $1`, [eventRowId])
       res.status(200).json({ ok: true, outcome: "refund_recorded" })

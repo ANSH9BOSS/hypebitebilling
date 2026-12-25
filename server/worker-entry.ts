@@ -1,6 +1,7 @@
 import { config } from "./config.ts"
 import { runMigrations } from "./db/migrate.ts"
 import { closePool } from "./db/pool.ts"
+import { startPaymentReconcilerLoop } from "./jobs/payment-reconciler.ts"
 import { startPendingInvoiceCleanupLoop } from "./jobs/pending-invoice-cleanup.ts"
 import { startProvisioningWorkerLoop } from "./jobs/provisioning-worker.ts"
 import { startRenewalSchedulerLoop } from "./jobs/renewal-scheduler.ts"
@@ -15,6 +16,7 @@ async function main() {
 
   const stopWorker = startNotificationWorkerLoop()
   const stopCleanup = startPendingInvoiceCleanupLoop()
+  const stopReconciler = startPaymentReconcilerLoop()
   const stopRenewals = startRenewalSchedulerLoop()
   const stopProvision = startProvisioningWorkerLoop()
   const stopSync = startServerSyncLoop()
@@ -26,6 +28,7 @@ async function main() {
     stopSync()
     stopProvision()
     stopRenewals()
+    stopReconciler()
     stopCleanup()
     stopWorker()
     await closePool()

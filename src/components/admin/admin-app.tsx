@@ -81,6 +81,7 @@ import {
   AdminServersView,
   AdminWebsiteSettingsEditor,
 } from "./ops-views"
+import { AdminBackupsView, AdminReconciliationPanel } from "./ops-readiness-views"
 
 interface NavItem {
   label: string
@@ -855,8 +856,13 @@ export default function AdminApp({
             <AdminCouponsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/mappings" ? (
             <AdminDeploymentMappingsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/backups" ? (
+            <AdminBackupsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/payments" ? (
-            <AdminPaymentsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+            <>
+              <AdminPaymentsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+              <AdminReconciliationPanel onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+            </>
           ) : pathname === "/admin/invoices" || pathname === "/admin/orders" ? (
             <AdminInvoicesView data={data} title={activeLabel} />
           ) : pathname === "/admin/integrations" || pathname === "/admin/discord" || pathname === "/admin/email" ? (
