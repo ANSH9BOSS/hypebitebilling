@@ -105,7 +105,7 @@ adminCustomerMgmtRouter.get("/customers", async (req, res) => {
       COALESCE(dp."username",'') ILIKE $${idx} OR COALESCE(dp."discord_user_id",'') ILIKE $${idx} OR
       EXISTS (SELECT 1 FROM "pterodactyl_accounts" pa WHERE pa."user_id" = u."id" AND pa."pterodactyl_user_id"::text ILIKE $${idx}) OR
       EXISTS (SELECT 1 FROM "invoices" inv WHERE inv."user_id" = u."id" AND inv."invoice_number" ILIKE $${idx}) OR
-      EXISTS (SELECT 1 FROM "services" sv WHERE sv."user_id" = u."id" AND (sv."id" ILIKE $${idx} OR COALESCE(sv."name",'') ILIKE $${idx}))
+      EXISTS (SELECT 1 FROM "services" sv WHERE sv."user_id" = u."id" AND (sv."id" ILIKE $${idx} OR COALESCE(sv."service_name",'') ILIKE $${idx}))
     )`)
   }
   if (filter === "suspended") conds.push(`u."suspended_at" IS NOT NULL`)
@@ -624,8 +624,8 @@ adminCustomerMgmtRouter.post("/customers/:id/grants", async (req, res) => {
   const expiresAt = new Date(Date.now() + d.durationDays * 86_400_000)
   const { rows } = await getPool().query(
     `INSERT INTO "services" (
-       "id","user_id","name","product_kind","plan_id","location","status","billing_status","provisioning_status","runtime_status","renewal_at","specs_json"
-     ) VALUES ($1,$2,$3,$4,$5,$6,'pending','active','queued','offline',$7,$8::jsonb) RETURNING *`,
+       "id","user_id","service_name","product_kind","plan_id","location","status","billing_status","provisioning_status","runtime_status","renewal_at","specs_json"
+     ) VALUES ($1,$2,$3,$4,$5,$6,'provisioning','complimentary','queued','offline',$7,$8::jsonb) RETURNING *`,
     [svcId, uid, d.name, d.productKind, d.planId, d.location, expiresAt, JSON.stringify({ complimentary: true, grantReason: d.reason, grantedBy: req.authCtx!.user.email })]
   )
   await createInAppNotification({

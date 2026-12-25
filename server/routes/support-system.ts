@@ -674,7 +674,7 @@ adminSupportRouter.get("/:id", async (req, res) => {
     pool.query(`SELECT "id","original_name","mime_type","size_bytes","is_internal","created_at" FROM "support_ticket_attachments" WHERE "ticket_id" = $1 ORDER BY "created_at" DESC`, [id]),
     pool.query(`SELECT "id","note","category","pinned","created_at" FROM "customer_internal_notes" WHERE "user_id" = $1 ORDER BY "pinned" DESC, "created_at" DESC LIMIT 10`, [uid]),
     pool.query(`SELECT "id","ticket_number","subject","status","created_at" FROM "support_tickets" WHERE "user_id" = $1 AND "id" <> $2 ORDER BY "created_at" DESC LIMIT 5`, [uid, id]),
-    pool.query(`SELECT "id","name","plan_id","status" FROM "services" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT 10`, [uid]),
+    pool.query(`SELECT "id","service_name" AS name,"plan_id","status" FROM "services" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT 10`, [uid]),
     pool.query(`SELECT * FROM "support_ticket_ratings" WHERE "ticket_id" = $1 LIMIT 1`, [id]),
     pool.query(`SELECT * FROM "ticket_saved_replies" ORDER BY "is_favorite" DESC, "title" ASC`),
   ])
