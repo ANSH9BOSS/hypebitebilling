@@ -221,7 +221,10 @@ export function AccountSecurityView({
 
   // Reauth dialog state
   const [reauthOpen, setReauthOpen] = React.useState(false)
-  const [reauthPassword, setReauthPassword] = React.useState("")
+  const [reauthMethod, setReauthMethod] = React.useState<"totp" | "email_otp">("totp")
+  const [reauthCode, setReauthCode] = React.useState("")
+  const [reauthEmailSentTo, setReauthEmailSentTo] = React.useState<string | null>(null)
+  const [reauthSendingOtp, setReauthSendingOtp] = React.useState(false)
   const [pendingAction, setPendingAction] = React.useState<(() => void | Promise<void>) | null>(null)
 
   // Session revocation confirmation dialog
@@ -274,31 +277,59 @@ export function AccountSecurityView({
     void loadHistory(1)
   }, [load, loadHistory])
 
+  const sendReauthEmailOtp = async () => {
+    setReauthSendingOtp(true)
+    setNotice(null)
+    try {
+      const res = await apiJson<{ ok?: boolean; maskedEmail?: string; error?: string }>("/api/account/reauth/send-otp", {
+        method: "POST",
+      })
+      if (!res.ok) {
+        setNotice({ tone: "error", text: res.data?.error || "Could not send email code." })
+        return
+      }
+      setReauthMethod("email_otp")
+      setReauthEmailSentTo(res.data?.maskedEmail ?? "your email")
+    } finally {
+      setReauthSendingOtp(false)
+    }
+  }
+
   const ensureRecentAuth = (action: () => void | Promise<void>) => {
     if (data?.recentAuth) {
       void action()
     } else {
       setPendingAction(() => action)
-      setReauthPassword("")
+      const defaultMethod = data?.user.twoFactorEnabled ? "totp" : "email_otp"
+      setReauthMethod(defaultMethod)
+      setReauthCode("")
+      setReauthEmailSentTo(null)
       setReauthOpen(true)
+      if (defaultMethod === "email_otp") {
+        void sendReauthEmailOtp()
+      }
     }
   }
 
   const submitReauth = async () => {
-    if (!reauthPassword) return
+    const cleanCode = reauthCode.replace(/\D/g, "").slice(0, 6)
+    if (cleanCode.length !== 6) {
+      setNotice({ tone: "error", text: "Enter the 6-digit verification code." })
+      return
+    }
     setBusy(true)
     setNotice(null)
     try {
-      const res = await apiJson<{ ok?: boolean; error?: string }>("/api/account/reauth", {
+      const res = await apiJson<{ ok?: boolean; error?: string }>("/api/account/reauth/verify-code", {
         method: "POST",
-        body: JSON.stringify({ password: reauthPassword }),
+        body: JSON.stringify({ method: reauthMethod, code: cleanCode }),
       })
       if (!res.ok) {
-        setNotice({ tone: "error", text: res.data.error || "Incorrect password." })
+        setNotice({ tone: "error", text: res.data.error || "Invalid verification code." })
         return
       }
       setReauthOpen(false)
-      setReauthPassword("")
+      setReauthCode("")
       await load()
       const act = pendingAction
       setPendingAction(null)
@@ -1090,12 +1121,12 @@ export function AccountSecurityView({
         )}
       </section>
 
-      {/* Reauthentication Dialog */}
+      {/* Reauthentication Dialog (2FA or Email Verification Code) */}
       <ConfirmDialog
         open={reauthOpen}
-        title="Confirm your identity"
-        description="Enter your current password to continue with this sensitive change."
-        confirmLabel="Confirm"
+        title="Security verification required"
+        description="Verify with your 6-digit Authenticator 2FA code or an email verification code to continue."
+        confirmLabel="Verify & Continue"
         busy={busy}
         onClose={() => {
           setReauthOpen(false)
@@ -1103,13 +1134,61 @@ export function AccountSecurityView({
         }}
         onConfirm={() => void submitReauth()}
       >
-        <input
-          type="password"
-          value={reauthPassword}
-          onChange={(e) => setReauthPassword(e.target.value)}
-          placeholder="Current password"
-          className={`${inputClass} mt-0`}
-        />
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-background p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => { setReauthMethod("totp"); setReauthCode("") }}
+              className={`h-8 rounded-lg font-medium transition-colors ${
+                reauthMethod === "totp" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Authenticator 2FA
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReauthMethod("email_otp")
+                setReauthCode("")
+                if (!reauthEmailSentTo && !reauthSendingOtp) void sendReauthEmailOtp()
+              }}
+              className={`h-8 rounded-lg font-medium transition-colors ${
+                reauthMethod === "email_otp" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Email Code
+            </button>
+          </div>
+          {reauthMethod === "email_otp" && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-subtle px-3 py-2 text-[11px] text-muted-foreground">
+              <span>
+                {reauthSendingOtp
+                  ? "Sending 6-digit code…"
+                  : reauthEmailSentTo
+                    ? `Code sent to ${reauthEmailSentTo}`
+                    : "Request a 6-digit code via email"}
+              </span>
+              <button
+                type="button"
+                disabled={reauthSendingOtp}
+                onClick={() => void sendReauthEmailOtp()}
+                className="shrink-0 font-medium text-foreground underline underline-offset-4 disabled:opacity-50"
+              >
+                {reauthEmailSentTo ? "Resend" : "Send code"}
+              </button>
+            </div>
+          )}
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={reauthCode}
+            onChange={(e) => setReauthCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            placeholder="000000"
+            className={`${inputClass} mt-0 text-center font-mono text-lg tracking-[0.35em]`}
+          />
+        </div>
       </ConfirmDialog>
 
       {/* MFA Action Dialog */}

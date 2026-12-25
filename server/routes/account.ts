@@ -10,10 +10,12 @@ import { getPool } from "../db/pool.ts"
 import { clearHttpOnlyCookie, PENDING_MFA_COOKIE } from "../lib/discord-oauth.ts"
 import { isStaffRole } from "../lib/roles.ts"
 import { formatAuthMethodLabel, formatSecurityEvent, maskIpAddress, parseDeviceLabel } from "../lib/security-helpers.ts"
-import { getClientIp, getUserAgent, parseCookieHeader, recordAuditLog, sha256Hex } from "../lib/security.ts"
+import { getClientIp, getUserAgent, maskEmail, parseCookieHeader, recordAuditLog, sha256Hex, generateId } from "../lib/security.ts"
 import { computeOnboardingBlockers, isSessionRecent, requireAuth, requireRecentAuth } from "../middleware/auth.ts"
 import { parsePagination, pgRateLimit } from "../middleware/security.ts"
+import { sendEmail } from "../notifications/email-sender.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
+import { renderEmail } from "../notifications/templates.ts"
 
 export const accountRouter = Router()
 
@@ -488,6 +490,142 @@ accountRouter.post("/reauth", mfaLimiter, requireAuth, async (req, res) => {
     userAgent: getUserAgent(req),
   })
   res.json({ ok: true, recentAuth: true })
+})
+
+// POST /api/account/reauth/send-otp — Send a 6-digit email verification code for sensitive actions
+accountRouter.post("/reauth/send-otp", pgRateLimit({ name: "reauth_otp_send", windowSeconds: 60, max: 5 }), requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const pool = getPool()
+
+  // Enforce 45-second cooldown per user
+  const { rows: lastRows } = await pool.query<{ last_sent_at: Date }>(
+    `SELECT "last_sent_at" FROM "email_otp_challenges"
+     WHERE "user_id" = $1 AND "purpose" = 'reauth' AND "consumed_at" IS NULL
+     ORDER BY "last_sent_at" DESC LIMIT 1`,
+    [ctx.user.id]
+  )
+  if (lastRows[0]) {
+    const elapsed = (Date.now() - new Date(lastRows[0].last_sent_at).getTime()) / 1000
+    if (elapsed < 45) {
+      const wait = Math.ceil(45 - elapsed)
+      res.status(429).json({ error: `Please wait ${wait}s before requesting another code.`, retryAfterSeconds: wait })
+      return
+    }
+  }
+
+  const challengeId = generateId()
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0")
+  const codeHash = sha256Hex(`reauth-otp:${challengeId}:${code}:${config.authSecret}`)
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
+
+  await pool.query(`DELETE FROM "email_otp_challenges" WHERE "user_id" = $1 AND "purpose" = 'reauth' AND "consumed_at" IS NULL`, [ctx.user.id])
+  await pool.query(
+    `INSERT INTO "email_otp_challenges" ("id","user_id","email","purpose","code_hash","expires_at","ip_address","user_agent")
+     VALUES ($1,$2,$3,'reauth',$4,$5,$6,$7)`,
+    [challengeId, ctx.user.id, ctx.user.email, codeHash, expiresAt, getClientIp(req), getUserAgent(req)]
+  )
+
+  const rendered = renderEmail("auth.login_otp", {
+    code,
+    name: ctx.user.name,
+    expiresMinutes: 10,
+    ipAddress: getClientIp(req),
+    occurredAt: new Date().toISOString(),
+  })
+  const outcome = await sendEmail(ctx.user.email, rendered, "auth.reauth_otp")
+  if (outcome.kind !== "sent") {
+    res.status(502).json({ error: "Could not send verification email right now. Use your Authenticator 2FA code instead." })
+    return
+  }
+
+  res.json({ ok: true, maskedEmail: maskEmail(ctx.user.email), expiresInSeconds: 600, resendCooldownSeconds: 45 })
+})
+
+// POST /api/account/reauth/verify-code — Confirm sensitivity check via Authenticator 2FA OR Email Verification Code
+accountRouter.post("/reauth/verify-code", mfaLimiter, requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const parsed = z
+    .object({
+      method: z.enum(["totp", "email_otp"]),
+      code: z.string().regex(/^\d{6}$/, "Enter the 6-digit verification code."),
+    })
+    .safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: "Enter a valid 6-digit verification code." })
+    return
+  }
+
+  const pool = getPool()
+  if (parsed.data.method === "totp") {
+    const { rows: tfRows } = await pool.query<{
+      id: string
+      secret: string
+      failedVerificationCount: number
+      lockedUntil: Date | null
+    }>(`SELECT "id","secret","failedVerificationCount","lockedUntil" FROM "twoFactor" WHERE "userId" = $1 LIMIT 1`, [ctx.user.id])
+    const tf = tfRows[0]
+    if (!tf || !ctx.user.twoFactorEnabled) {
+      res.status(400).json({ error: "Authenticator 2FA is not enabled on your account. Use Email Code instead." })
+      return
+    }
+    if (tf.lockedUntil && new Date(tf.lockedUntil) > new Date()) {
+      res.status(429).json({ error: "Too many failed attempts. Try again later." })
+      return
+    }
+    const { symmetricDecrypt } = await import("better-auth/crypto")
+    const baCtx = await auth.$context
+    const secret = await symmetricDecrypt({ key: baCtx.secret, data: tf.secret })
+    const ok = verifyTotpCode(secret, parsed.data.code)
+    if (!ok) {
+      const nextCount = (tf.failedVerificationCount ?? 0) + 1
+      const lockUntil = nextCount >= 10 ? new Date(Date.now() + 15 * 60 * 1000) : null
+      await pool.query(`UPDATE "twoFactor" SET "failedVerificationCount" = $2, "lockedUntil" = $3 WHERE "id" = $1`, [tf.id, nextCount, lockUntil])
+      res.status(401).json({ error: "That 2FA code did not match. Try again." })
+      return
+    }
+    await pool.query(`UPDATE "twoFactor" SET "failedVerificationCount" = 0, "lockedUntil" = NULL WHERE "id" = $1`, [tf.id])
+  } else {
+    const { rows: chRows } = await pool.query<{
+      id: string
+      code_hash: string
+      attempts: number
+      max_attempts: number
+      expires_at: Date
+    }>(
+      `SELECT "id","code_hash","attempts","max_attempts","expires_at"
+       FROM "email_otp_challenges"
+       WHERE "user_id" = $1 AND "purpose" = 'reauth' AND "consumed_at" IS NULL
+       ORDER BY "created_at" DESC LIMIT 1`,
+      [ctx.user.id]
+    )
+    const ch = chRows[0]
+    if (!ch || new Date(ch.expires_at).getTime() <= Date.now()) {
+      res.status(401).json({ error: "No active email code found or it expired. Click Send email code." })
+      return
+    }
+    if (ch.attempts >= ch.max_attempts) {
+      res.status(429).json({ error: "Too many incorrect attempts. Send a new email code." })
+      return
+    }
+    const expected = Buffer.from(ch.code_hash, "utf8")
+    const candidate = Buffer.from(sha256Hex(`reauth-otp:${ch.id}:${parsed.data.code}:${config.authSecret}`), "utf8")
+    if (expected.length !== candidate.length || !crypto.timingSafeEqual(expected, candidate)) {
+      await pool.query(`UPDATE "email_otp_challenges" SET "attempts" = "attempts" + 1 WHERE "id" = $1`, [ch.id])
+      res.status(401).json({ error: "That email code did not match. Try again." })
+      return
+    }
+    await pool.query(`UPDATE "email_otp_challenges" SET "consumed_at" = now() WHERE "id" = $1`, [ch.id])
+  }
+
+  await pool.query(`UPDATE "session" SET "recentAuthAt" = now(), "updatedAt" = now() WHERE "id" = $1`, [ctx.session.id])
+  await recordAuditLog({
+    userId: ctx.user.id,
+    eventType: "auth.reauthenticated",
+    ipAddress: getClientIp(req),
+    userAgent: getUserAgent(req),
+    metadata: { method: parsed.data.method },
+  })
+  res.json({ ok: true, recentAuth: true, method: parsed.data.method })
 })
 
 // POST /api/account/sessions/:id/revoke

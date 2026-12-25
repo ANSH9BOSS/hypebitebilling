@@ -81,9 +81,12 @@ export function AdminCustomersManager({
   const [promoteEmail, setPromoteEmail] = React.useState("")
   const [deletions, setDeletions] = React.useState<Array<Record<string, unknown>>>([])
 
-  // Inline password re-authentication modal (auto-retries pending sensitive action!)
+  // Inline 2FA / Email verification code re-authentication modal (auto-retries pending sensitive action!)
   const [reauthPrompt, setReauthPrompt] = React.useState<{
-    password: string
+    method: "totp" | "email_otp"
+    code: string
+    emailSentTo: string | null
+    sendingOtp: boolean
     busy: boolean
     error: string
     retry: () => Promise<boolean>
@@ -141,7 +144,10 @@ export function AdminCustomersManager({
     if (!r.ok) {
       if (r.status === 403 && errPayload?.code === "RECENT_AUTH_REQUIRED") {
         setReauthPrompt({
-          password: "",
+          method: "totp",
+          code: "",
+          emailSentTo: null,
+          sendingOtp: false,
           busy: false,
           error: "",
           retry: () => action(url, method, body, okMsg),
@@ -159,53 +165,127 @@ export function AdminCustomersManager({
     return true
   }
 
+  const sendReauthEmailOtp = async () => {
+    setReauthPrompt((p) => (p ? { ...p, sendingOtp: true, error: "" } : null))
+    const res = await apiJson<{ ok?: boolean; maskedEmail?: string; error?: string }>("/api/account/reauth/send-otp", {
+      method: "POST",
+    })
+    if (!res.ok) {
+      setReauthPrompt((p) => (p ? { ...p, sendingOtp: false, error: res.data?.error ?? "Could not send email code." } : null))
+      return
+    }
+    setReauthPrompt((p) =>
+      p
+        ? {
+            ...p,
+            method: "email_otp",
+            sendingOtp: false,
+            emailSentTo: res.data?.maskedEmail ?? "your email",
+            error: "",
+          }
+        : null
+    )
+  }
+
   const reauthModal = reauthPrompt ? (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
       <form
         onSubmit={async (e) => {
           e.preventDefault()
+          const cleanCode = reauthPrompt.code.replace(/\D/g, "").slice(0, 6)
+          if (cleanCode.length !== 6) {
+            setReauthPrompt((p) => (p ? { ...p, error: "Enter the 6-digit verification code." } : null))
+            return
+          }
           setReauthPrompt((p) => (p ? { ...p, busy: true, error: "" } : null))
-          const res = await apiJson<{ ok?: boolean; error?: string }>("/api/account/reauth", {
+          const res = await apiJson<{ ok?: boolean; error?: string }>("/api/account/reauth/verify-code", {
             method: "POST",
-            body: JSON.stringify({ password: reauthPrompt.password }),
+            body: JSON.stringify({ method: reauthPrompt.method, code: cleanCode }),
           })
           if (!res.ok) {
-            setReauthPrompt((p) => (p ? { ...p, busy: false, error: res.data?.error ?? "Incorrect password." } : null))
+            setReauthPrompt((p) => (p ? { ...p, busy: false, error: res.data?.error ?? "Invalid verification code." } : null))
             return
           }
           const retryFn = reauthPrompt.retry
           setReauthPrompt(null)
-          onNotify("Password confirmed. Continuing action…")
+          onNotify("Verified. Continuing action…")
           void retryFn()
         }}
         className="w-full max-w-md rounded-2xl border border-border bg-card p-6 space-y-4 shadow-2xl"
       >
         <div>
-          <h2 className="text-base font-semibold text-foreground">Confirm your password</h2>
+          <h2 className="text-base font-semibold text-foreground">Security verification required</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            For security, please re-enter your Owner account password to complete this sensitive action.
+            Verify with your 6-digit Authenticator 2FA code or an email verification code to continue.
           </p>
         </div>
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-background p-1 text-xs">
+          <button
+            type="button"
+            onClick={() => setReauthPrompt((p) => (p ? { ...p, method: "totp", code: "", error: "" } : null))}
+            className={`h-8 rounded-lg font-medium transition-colors ${
+              reauthPrompt.method === "totp" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Authenticator 2FA
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setReauthPrompt((p) => (p ? { ...p, method: "email_otp", code: "", error: "" } : null))
+              if (!reauthPrompt.emailSentTo && !reauthPrompt.sendingOtp) {
+                void sendReauthEmailOtp()
+              }
+            }}
+            className={`h-8 rounded-lg font-medium transition-colors ${
+              reauthPrompt.method === "email_otp" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Email Code
+          </button>
+        </div>
+        {reauthPrompt.method === "email_otp" && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-subtle px-3 py-2 text-[11px] text-muted-foreground">
+            <span>
+              {reauthPrompt.sendingOtp
+                ? "Sending 6-digit code…"
+                : reauthPrompt.emailSentTo
+                  ? `Code sent to ${reauthPrompt.emailSentTo}`
+                  : "Request a 6-digit code via email"}
+            </span>
+            <button
+              type="button"
+              disabled={reauthPrompt.sendingOtp}
+              onClick={() => void sendReauthEmailOtp()}
+              className="shrink-0 font-medium text-foreground underline underline-offset-4 disabled:opacity-50"
+            >
+              {reauthPrompt.emailSentTo ? "Resend" : "Send code"}
+            </button>
+          </div>
+        )}
         {reauthPrompt.error && (
           <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {reauthPrompt.error}
           </p>
         )}
         <input
-          type="password"
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
           required
           autoFocus
-          value={reauthPrompt.password}
-          onChange={(e) => setReauthPrompt((p) => (p ? { ...p, password: e.target.value } : null))}
-          placeholder="Current password"
-          className="h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground"
+          value={reauthPrompt.code}
+          onChange={(e) => setReauthPrompt((p) => (p ? { ...p, code: e.target.value.replace(/\D/g, "").slice(0, 6) } : null))}
+          placeholder="000000"
+          className="h-11 w-full rounded-xl border border-input bg-background px-3 text-center font-mono text-lg tracking-[0.35em] text-foreground"
         />
         <div className="flex justify-end gap-2">
           <button type="button" onClick={() => setReauthPrompt(null)} className="h-9 rounded-xl border border-border px-4 text-xs">
             Cancel
           </button>
-          <button type="submit" disabled={reauthPrompt.busy} className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50">
-            {reauthPrompt.busy ? "Verifying…" : "Confirm & Continue"}
+          <button type="submit" disabled={reauthPrompt.busy || reauthPrompt.code.length !== 6} className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50">
+            {reauthPrompt.busy ? "Verifying…" : "Verify & Continue"}
           </button>
         </div>
       </form>

@@ -133,7 +133,7 @@ export function requireRecentAuth(req: Request, res: Response, next: NextFunctio
   }
   if (!isSessionRecent(req.authCtx)) {
     res.status(403).json({
-      error: "Please confirm your password to continue with this sensitive action.",
+      error: "Please verify with your 2FA code or email verification code to continue.",
       code: "RECENT_AUTH_REQUIRED",
       maxAgeSeconds: config.RECENT_AUTH_WINDOW_SECONDS,
     })
