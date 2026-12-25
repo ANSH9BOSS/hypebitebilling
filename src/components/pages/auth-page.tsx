@@ -37,6 +37,39 @@ function orderPriceText(order: OrderSelection): string {
   return `${formatINR(order.unitPricePaise)}${getCycleSuffix(order.cycle)}`
 }
 
+function queryErrorNotice(code: string | null): { title: string; body: string } | null {
+  switch (code) {
+    case "account_suspended":
+      return {
+        title: "Account suspended",
+        body: "This HypeBite account has been suspended and cannot sign in. Contact support if you believe this is a mistake.",
+      }
+    case "discord_canceled":
+      return {
+        title: "Discord sign-in cancelled",
+        body: "You cancelled the Discord authorization request. Try again when ready.",
+      }
+    case "discord_invalid_state":
+      return {
+        title: "Sign-in session expired",
+        body: "Your Discord sign-in link expired. Please try continuing with Discord again.",
+      }
+    case "discord_exchange_failed":
+    case "discord_unavailable":
+      return {
+        title: "Discord sign-in unavailable",
+        body: "We could not complete sign-in with Discord right now. Please try again shortly.",
+      }
+    case "discord_not_configured":
+      return {
+        title: "Discord sign-in unavailable",
+        body: "Discord sign-in is not configured on this server.",
+      }
+    default:
+      return null
+  }
+}
+
 export function AuthPage({
   user,
   pendingOrder,
@@ -51,6 +84,12 @@ export function AuthPage({
     if (user && !user.discord) return "link_discord"
     return "signin"
   }
+
+  const [urlError] = React.useState<string | null>(() => {
+    if (typeof window === "undefined") return null
+    return new URLSearchParams(window.location.search).get("error")
+  })
+  const urlNotice = queryErrorNotice(urlError)
 
   const [view, setView] = React.useState<AuthView>(initialView)
   const [error, setError] = React.useState<string | null>(null)
@@ -188,6 +227,20 @@ export function AuthPage({
           <SplitField
             glass
             logo={<HypeBiteMark className="size-10" />}
+            banner={
+              urlNotice ? (
+                <div
+                  role="alert"
+                  className="mb-4 flex items-start gap-2.5 rounded-xl border border-destructive/45 bg-destructive/10 px-3.5 py-3 text-left text-xs text-destructive"
+                >
+                  <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="font-semibold">{urlNotice.title}</p>
+                    <p className="mt-0.5 leading-snug opacity-90">{urlNotice.body}</p>
+                  </div>
+                </div>
+              ) : undefined
+            }
             copy={{
               title: "Sign in to HypeBite",
               description: pendingOrder
