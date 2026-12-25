@@ -1,5 +1,6 @@
 import { config } from "../config.ts"
-import { withTransaction } from "../db/pool.ts"
+import { getPool, withTransaction } from "../db/pool.ts"
+import { getAutomationSettings, recordWorkerHeartbeat } from "../lib/automation.ts"
 import { findPanelServerByExternalId, getPterodactylConfig } from "../lib/pterodactyl.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
@@ -12,15 +13,80 @@ import { enqueueNotification } from "../notifications/outbox.ts"
  */
 export async function runServerSyncSweep(): Promise<{
   expiredHourly: number
+  hourlyRemindersSent: number
   discrepanciesFound: number
   scheduledCancelsApplied: number
 }> {
+  const startedAt = Date.now()
+  const settings = await getAutomationSettings(getPool())
   let expiredHourly = 0
+  let hourlyRemindersSent = 0
   let discrepanciesFound = 0
   let scheduledCancelsApplied = 0
 
-  // 1. Auto-expire Hourly Lab sessions whose purchased window ended
-  expiredHourly = await withTransaction(async (client) => {
+  // 0. Hourly Lab expiration reminders (deduplicated per configured minute mark)
+  if (settings.hourlyReminderMinutes.length > 0) {
+    await withTransaction(async (client) => {
+      for (const mins of settings.hourlyReminderMinutes) {
+        const key = `${mins}m`
+        const { rows: remRows } = await client.query<{
+          id: string
+          user_id: string
+          service_name: string
+          email: string
+          emailVerified: boolean
+          discord_user_id: string | null
+        }>(
+          `SELECT s."id", s."user_id", s."service_name", u."email", u."emailVerified", dp."discord_user_id"
+           FROM "services" s
+           JOIN "user" u ON u."id" = s."user_id"
+           LEFT JOIN "discord_profiles" dp ON dp."user_id" = s."user_id"
+           WHERE s."product_kind" = 'hourly-lab'
+             AND s."status" = 'active'
+             AND s."expires_at" IS NOT NULL
+             AND s."expires_at" > now()
+             AND s."expires_at" <= now() + ($1::int * interval '1 minute')
+             AND NOT ($2 = ANY(COALESCE(s."hourly_reminder_sent_keys", '{}'::text[])))
+           LIMIT 30
+           FOR UPDATE OF s SKIP LOCKED`,
+          [mins, key]
+        )
+        for (const r of remRows) {
+          await client.query(
+            `UPDATE "services"
+             SET "hourly_reminder_sent_keys" = array_append(COALESCE("hourly_reminder_sent_keys",'{}'::text[]), $2),
+                 "lifecycle_state" = 'expiring_soon'
+             WHERE "id" = $1`,
+            [r.id, key]
+          )
+          await enqueueNotification(
+            {
+              idempotencyKey: `hosting:hourly_rem:${r.id}:${key}`,
+              domain: "hosting",
+              eventType: "hosting.hourly_reminder",
+              channel: "email",
+              recipientUserId: r.user_id,
+              recipientAddress: r.email,
+              payload: {
+                serviceId: r.id,
+                serviceName: r.service_name,
+                title: `Hourly Lab ending in ${mins}m`,
+                message: `Your session (${r.service_name}) expires in ~${mins} minutes. Extend it from your dashboard to keep it running.`,
+                url: `${config.canonicalAppUrl}/dashboard/services/${encodeURIComponent(r.id)}/billing`,
+              },
+            },
+            client
+          )
+          hourlyRemindersSent++
+        }
+      }
+    })
+  }
+
+  // 1. Auto-expire Hourly Lab sessions whose purchased window ended (respecting Owner setting)
+  expiredHourly = !settings.hourlyAutoSuspendEnabled
+    ? 0
+    : await withTransaction(async (client) => {
     const { rows } = await client.query<{
       id: string
       user_id: string
@@ -152,6 +218,30 @@ export async function runServerSyncSweep(): Promise<{
       }
     }
 
+    // Surface orphaned services (non-complimentary, non-claimed services with no linked invoice)
+    const { rows: orphans } = await client.query<{ id: string }>(
+      `SELECT "id" FROM "services"
+       WHERE "invoice_id" IS NULL
+         AND "is_complimentary" = false
+         AND "claimed_unbilled" = false
+         AND "status" IN ('active','suspended')
+       LIMIT 20`
+    )
+    for (const o of orphans) {
+      const exists = await client.query(
+        `SELECT 1 FROM "service_reconciliation_issues" WHERE "service_id" = $1 AND "issue_type" = 'orphaned_service' AND "status" = 'open' LIMIT 1`,
+        [o.id]
+      )
+      if (exists.rowCount === 0) {
+        await client.query(
+          `INSERT INTO "service_reconciliation_issues" ("id","service_id","issue_type","severity","summary","detail_json")
+           VALUES ($1,$2,'orphaned_service','warning','Active service has no linked billing invoice.',$3::jsonb)`,
+          [generateId(), o.id, JSON.stringify({ serviceId: o.id })]
+        )
+        discrepanciesFound++
+      }
+    }
+
     // Verify linked server existence over local bridge or fallback HTTP API
     if (getPterodactylConfig().configured) {
       const { rows: svcs } = await client.query<{ id: string; external_id: string; status: string }>(
@@ -199,7 +289,13 @@ export async function runServerSyncSweep(): Promise<{
       metadata: { expiredHourly, discrepanciesFound, scheduledCancelsApplied },
     })
   }
-  return { expiredHourly, discrepanciesFound, scheduledCancelsApplied }
+  await recordWorkerHeartbeat("server_sync", {
+    ok: true,
+    durationMs: Date.now() - startedAt,
+    processed: expiredHourly + hourlyRemindersSent + scheduledCancelsApplied + discrepanciesFound,
+    meta: { expiredHourly, hourlyRemindersSent, scheduledCancelsApplied, discrepanciesFound },
+  })
+  return { expiredHourly, hourlyRemindersSent, discrepanciesFound, scheduledCancelsApplied }
 }
 
 export function startServerSyncLoop(): () => void {

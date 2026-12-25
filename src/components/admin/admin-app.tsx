@@ -53,6 +53,7 @@ import { AdminLocationsManager, AdminLogsManager } from "./locations-logging-vie
 import { AdminCustomersManager } from "./customers-views"
 import { AdminTicketsManager } from "./tickets-views"
 import { AdminServerCreateWizard } from "./server-create-wizard"
+import { AdminAutomationCenterView } from "./automation-center-view"
 import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
 import {
   AdminAutomationView,
@@ -769,7 +770,7 @@ export default function AdminApp({
           ) : pathname === "/admin/integrations" || pathname === "/admin/discord" || pathname === "/admin/email" ? (
             <AdminIntegrationsView data={data} ownerEmail={user.email} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/automation" ? (
-            <AdminAutomationView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+            <AdminAutomationCenterView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/seo" ? (
             <AdminWebsiteSettingsEditor settingKey="seo" data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/branding" ? (

@@ -272,8 +272,52 @@ export async function applyVerifiedCashfreePayment(input: {
       const { rows: invMeta } = await client.query<{
         invoice_kind: string
         service_id: string | null
-      }>(`SELECT "invoice_kind", "service_id" FROM "invoices" WHERE "id" = $1 LIMIT 1`, [inv.id])
-      if (invMeta[0]?.invoice_kind === "renewal" && invMeta[0].service_id) {
+        selection_json: { hours?: number } | null
+      }>(`SELECT "invoice_kind", "service_id", "selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`, [inv.id])
+      if (invMeta[0]?.invoice_kind === "hourly_extension" && invMeta[0].service_id) {
+        const extHours = Math.max(1, Math.min(24, Number(invMeta[0].selection_json?.hours ?? 1)))
+        const { rows: hRows } = await client.query<{
+          id: string
+          expires_at: Date | null
+          status: string
+          suspension_reason_type: string | null
+          pterodactyl_server_id: number | null
+          plan_id: string
+          location: string
+        }>(`SELECT "id","expires_at","status","suspension_reason_type","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
+          invMeta[0].service_id,
+        ])
+        const hs = hRows[0]
+        if (hs && canAutoReactivateOnPayment(hs.suspension_reason_type)) {
+          const base = hs.expires_at && new Date(hs.expires_at) > new Date() ? new Date(hs.expires_at) : new Date()
+          const nextExp = new Date(base.getTime() + extHours * 3600 * 1000)
+          await client.query(
+            `UPDATE "services"
+             SET "expires_at" = $2,
+                 "billing_status" = 'paid',
+                 "status" = 'active',
+                 "lifecycle_state" = 'active',
+                 "suspension_reason_type" = 'none',
+                 "hourly_reminder_sent_keys" = '{}'::text[],
+                 "updated_at" = now()
+             WHERE "id" = $1`,
+            [hs.id, nextExp]
+          )
+          await client.query(
+            `INSERT INTO "service_activity_logs" ("id","service_id","user_id","action","summary")
+             VALUES ($1,$2,$3,'hourly_extended',$4)`,
+            [generateId(), hs.id, inv.user_id, `Extended Hourly Lab session by +${extHours}h after verified payment.`]
+          )
+          if (hs.status === "suspended" && hs.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
+            await client.query(
+              `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
+               VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')
+               ON CONFLICT ("external_id") DO NOTHING`,
+              [generateId(), inv.id, hs.id, inv.user_id, `hourly-unsusp-${inv.id}`, hs.plan_id, hs.location, hs.pterodactyl_server_id]
+            )
+          }
+        }
+      } else if (invMeta[0]?.invoice_kind === "renewal" && invMeta[0].service_id) {
         const { rows: svcRows } = await client.query<{
           id: string
           billing_cycle: string | null
@@ -291,17 +335,19 @@ export async function applyVerifiedCashfreePayment(input: {
           const baseDate = svc.renewal_at && new Date(svc.renewal_at) > new Date() ? new Date(svc.renewal_at) : new Date()
           const nextRenewal = addBillingCycle(baseDate, svc.billing_cycle)
           const allowReactivate = canAutoReactivateOnPayment(svc.suspension_reason_type)
-          await client.query(
-            `UPDATE "services"
-             SET "renewal_at" = $2,
-                 "grace_until" = NULL,
-                 "billing_status" = 'paid',
-                 "status" = CASE WHEN $3 THEN 'active' ELSE "status" END,
-                 "suspension_reason_type" = CASE WHEN $3 THEN 'none' ELSE "suspension_reason_type" END,
-                 "updated_at" = now()
-             WHERE "id" = $1`,
-            [svc.id, nextRenewal, allowReactivate]
-          )
+            await client.query(
+              `UPDATE "services"
+               SET "renewal_at" = $2,
+                   "grace_until" = NULL,
+                   "billing_status" = 'paid',
+                   "status" = CASE WHEN $3 THEN 'active' ELSE "status" END,
+                   "lifecycle_state" = CASE WHEN $3 THEN 'active' ELSE "lifecycle_state" END,
+                   "suspension_reason_type" = CASE WHEN $3 THEN 'none' ELSE "suspension_reason_type" END,
+                   "renewal_reminder_sent_keys" = '{}'::text[],
+                   "updated_at" = now()
+               WHERE "id" = $1`,
+              [svc.id, nextRenewal, allowReactivate]
+            )
           if (allowReactivate && svc.status === "suspended" && svc.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
             await client.query(
               `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")

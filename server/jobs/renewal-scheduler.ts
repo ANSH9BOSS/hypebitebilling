@@ -1,5 +1,6 @@
 import { config } from "../config.ts"
-import { withTransaction } from "../db/pool.ts"
+import { getPool, withTransaction } from "../db/pool.ts"
+import { debitWalletForInvoice, getAutomationSettings, recordWorkerHeartbeat } from "../lib/automation.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
 
@@ -23,11 +24,18 @@ export function buildBillingPeriodKey(renewalAt: Date, cycle: string | null | un
  * - Suspends eligible overdue services only AFTER grace period ends AND no provider order is pending.
  * - Never permanently terminates services automatically.
  */
-export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: number; suspendedCount: number }> {
+export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: number; suspendedCount: number; walletPaidCount: number; remindersSent: number }> {
+  const startedAt = Date.now()
   let invoicesCreated = 0
   let suspendedCount = 0
+  let walletPaidCount = 0
+  let remindersSent = 0
 
-  // 1. Issue renewal invoices 7 days before renewal_at
+  const settings = await getAutomationSettings(getPool())
+  const leadDays = settings.renewalInvoiceLeadDays
+  const graceHours = settings.renewalGraceHours
+
+  // 1. Issue renewal invoices <leadDays> before renewal_at
   const dueServices = await withTransaction(async (client) => {
     const { rows } = await client.query<{
       id: string
@@ -59,9 +67,10 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
          AND s."renewal_at" IS NOT NULL
          AND s."renewal_price_paise" IS NOT NULL
          AND s."renewal_price_paise" > 0
-         AND s."renewal_at" <= now() + interval '7 days'
+         AND s."renewal_at" <= now() + ($1::int * interval '1 day')
        LIMIT 50
-       FOR UPDATE OF s SKIP LOCKED`
+       FOR UPDATE OF s SKIP LOCKED`,
+      [leadDays]
     )
 
     const created: string[] = []
@@ -70,7 +79,6 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
       const seqRes = await client.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
       const invoiceId = generateId()
       const invoiceNumber = `HB-${seqRes.rows[0].num}`
-      const graceHours = config.RENEWAL_GRACE_HOURS
 
       const inserted = await client.query(
         `INSERT INTO "invoices" (
@@ -123,10 +131,34 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
       if (inserted.rows.length > 0) {
         created.push(invoiceId)
         const graceUntil = new Date(new Date(s.renewal_at).getTime() + graceHours * 60 * 60 * 1000)
-        await client.query(`UPDATE "services" SET "grace_until" = $2, "updated_at" = now() WHERE "id" = $1`, [
-          s.id,
-          graceUntil,
-        ])
+        await client.query(
+          `UPDATE "services" SET "grace_until" = $2, "lifecycle_state" = 'expiring_soon', "updated_at" = now() WHERE "id" = $1`,
+          [s.id, graceUntil]
+        )
+
+        // Wallet auto-renewal: atomically debit ONLY when wallet balance covers the full invoice
+        if (s.renewal_mode === "wallet" && (s.renewal_price_paise ?? 0) > 0) {
+          const deb = await debitWalletForInvoice(client, {
+            userId: s.user_id,
+            invoiceId,
+            amountPaise: s.renewal_price_paise!,
+            kind: "renewal_debit",
+            description: `Auto-renewal: ${s.service_name} (${invoiceNumber})`,
+          })
+          if (deb.ok) {
+            const nextTerm = addBillingCycle(new Date(s.renewal_at), s.billing_cycle)
+            await client.query(
+              `UPDATE "invoices" SET "status" = 'paid', "status_label" = 'Paid (Wallet)', "paid_at" = now(), "updated_at" = now() WHERE "id" = $1`,
+              [invoiceId]
+            )
+            await client.query(
+              `UPDATE "services" SET "renewal_at" = $2, "grace_until" = NULL, "billing_status" = 'paid', "lifecycle_state" = 'active', "updated_at" = now() WHERE "id" = $1`,
+              [s.id, nextTerm]
+            )
+            walletPaidCount++
+            continue
+          }
+        }
         const payload = {
           invoiceId,
           invoiceNumber,
@@ -173,8 +205,70 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
 
   invoicesCreated = dueServices.length
 
-  // 2. Grace-period expiry: mark eligible overdue services suspended (NEVER auto-terminate!)
-  const suspendedIds = await withTransaction(async (client) => {
+  // 1b. Deduplicated renewal reminders at configured days before renewal_at
+  if (settings.renewalReminderDays.length > 0) {
+    await withTransaction(async (client) => {
+      for (const daysBefore of settings.renewalReminderDays) {
+        const key = `${daysBefore}d`
+        const { rows: remRows } = await client.query<{
+          id: string
+          user_id: string
+          service_name: string
+          renewal_at: Date
+          email: string
+          emailVerified: boolean
+          discord_user_id: string | null
+        }>(
+          `SELECT s."id", s."user_id", s."service_name", s."renewal_at", u."email", u."emailVerified", dp."discord_user_id"
+           FROM "services" s
+           JOIN "user" u ON u."id" = s."user_id"
+           LEFT JOIN "discord_profiles" dp ON dp."user_id" = s."user_id"
+           WHERE s."status" = 'active'
+             AND s."product_kind" <> 'hourly-lab'
+             AND s."renewal_at" IS NOT NULL
+             AND s."renewal_at" > now()
+             AND s."renewal_at" <= now() + ($1::int * interval '1 day')
+             AND NOT ($2 = ANY(COALESCE(s."renewal_reminder_sent_keys", '{}'::text[])))
+           LIMIT 30
+           FOR UPDATE OF s SKIP LOCKED`,
+          [Math.max(1, daysBefore), key]
+        )
+        for (const r of remRows) {
+          const periodKey = buildBillingPeriodKey(new Date(r.renewal_at), "r")
+          await client.query(
+            `UPDATE "services"
+             SET "renewal_reminder_sent_keys" = array_append(COALESCE("renewal_reminder_sent_keys",'{}'::text[]), $2),
+                 "lifecycle_state" = CASE WHEN $3 <= 3 THEN 'expiring_soon' ELSE "lifecycle_state" END
+             WHERE "id" = $1`,
+            [r.id, key, daysBefore]
+          )
+          await enqueueNotification(
+            {
+              idempotencyKey: `billing:renewal_reminder:${r.id}:${periodKey}:${key}`,
+              domain: "billing",
+              eventType: "hosting.renewal_reminder",
+              channel: "email",
+              recipientUserId: r.user_id,
+              recipientAddress: r.email,
+              payload: {
+                serviceName: r.service_name,
+                title: `Renewal reminder: ${r.service_name}`,
+                message: `Your service renews in about ${daysBefore} day(s). Manage auto-renew or pay your invoice in your dashboard.`,
+                url: `${config.canonicalAppUrl}/dashboard/services/${encodeURIComponent(r.id)}`,
+              },
+            },
+            client
+          )
+          remindersSent++
+        }
+      }
+    })
+  }
+
+  // 2. Grace-period expiry: mark eligible overdue services suspended (respecting Owner autoSuspendEnabled toggle!)
+  const suspendedIds = !settings.autoSuspendEnabled
+    ? []
+    : await withTransaction(async (client) => {
     const { rows } = await client.query<{
       id: string
       user_id: string
@@ -203,7 +297,10 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
 
     const out: string[] = []
     for (const s of rows) {
-      await client.query(`UPDATE "services" SET "status" = 'suspended', "updated_at" = now() WHERE "id" = $1`, [s.id])
+      await client.query(
+        `UPDATE "services" SET "status" = 'suspended', "lifecycle_state" = 'suspended', "suspension_reason_type" = 'billing', "updated_at" = now() WHERE "id" = $1`,
+        [s.id]
+      )
       if (s.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
         await client.query(
           `INSERT INTO "provisioning_jobs" ("id", "service_id", "user_id", "kind", "external_id", "plan_id", "location", "pterodactyl_server_id", "status")
@@ -218,13 +315,19 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
   })
 
   suspendedCount = suspendedIds.length
-  if (invoicesCreated > 0 || suspendedCount > 0) {
+  await recordWorkerHeartbeat("renewal_scheduler", {
+    ok: true,
+    durationMs: Date.now() - startedAt,
+    processed: invoicesCreated + suspendedCount + walletPaidCount + remindersSent,
+    meta: { invoicesCreated, suspendedCount, walletPaidCount, remindersSent },
+  })
+  if (invoicesCreated > 0 || suspendedCount > 0 || walletPaidCount > 0) {
     await recordAuditLog({
       eventType: "billing.renewal_sweep",
-      metadata: { invoicesCreated, suspendedCount },
+      metadata: { invoicesCreated, suspendedCount, walletPaidCount, remindersSent },
     })
   }
-  return { invoicesCreated, suspendedCount }
+  return { invoicesCreated, suspendedCount, walletPaidCount, remindersSent }
 }
 
 export function startRenewalSchedulerLoop(): () => void {

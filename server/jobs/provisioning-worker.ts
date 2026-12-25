@@ -1,3 +1,4 @@
+import { getAutomationSettings, recordWorkerHeartbeat } from "../lib/automation.ts"
 import { mappingLocationSQL } from "../lib/mapping-selection.ts"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
@@ -132,11 +133,32 @@ interface JobRow {
  * Strictly refuses to provision sandbox jobs.
  */
 export async function runProvisioningWorkerSweep(): Promise<{ processed: number }> {
+  const startedAt = Date.now()
   if (!config.PROVISIONING_ENABLED || !isBridgeConfigured()) {
+    await recordWorkerHeartbeat("provisioning", {
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      processed: 0,
+      meta: { enabled: config.PROVISIONING_ENABLED, bridgeConnected: isBridgeConfigured() },
+    })
     return { processed: 0 }
   }
 
   const pool = getPool()
+  const settings = await getAutomationSettings(pool)
+
+  // Crash / VPS restart recovery: reclaim any stale 'processing' jobs older than 5 minutes
+  await pool
+    .query(
+      `UPDATE "provisioning_jobs"
+       SET "status" = 'pending',
+           "last_error" = 'Recovered after worker restart.',
+           "next_retry_at" = now(),
+           "updated_at" = now()
+       WHERE "status" = 'processing' AND "updated_at" < now() - interval '5 minutes'`
+    )
+    .catch(() => undefined)
+
   const { rows: jobs } = await withTransaction(async (client) => {
     const claimed = await client.query<JobRow>(
       `UPDATE "provisioning_jobs"
@@ -324,35 +346,54 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         srv = created.server
       }
 
-      // 6. Persist linked service & enqueue branded notification
+      // 6. Persist linked service & enqueue branded notification (starts Hourly Lab countdown ONLY after activation!)
       const serviceId = job.service_id ?? generateId()
+      const lifecycleState = srv.installed ? "active" : "installing"
+      const invMetaRes = job.invoice_id
+        ? await pool.query<{ product_kind: string; selection_json: { hours?: number } | null }>(
+            `SELECT "product_kind","selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`,
+            [job.invoice_id]
+          )
+        : { rows: [] }
+      const productKind = invMetaRes.rows[0]?.product_kind ?? "minecraft"
+      const hourlyHours = productKind === "hourly-lab" ? Math.max(1, Math.min(24, Number(invMetaRes.rows[0]?.selection_json?.hours ?? 1))) : null
+      const expiresAtSql = srv.installed && hourlyHours ? new Date(Date.now() + hourlyHours * 3600 * 1000) : null
+      const activatedAtSql = srv.installed && hourlyHours ? new Date() : null
+
       await pool.query(
         `INSERT INTO "services" (
            "id","user_id","invoice_id","product_kind","plan_id","service_name","location",
-           "status","billing_status","provisioning_status","runtime_status","suspension_reason_type",
+           "status","billing_status","provisioning_status","runtime_status","lifecycle_state","suspension_reason_type",
            "external_id","pterodactyl_server_id","pterodactyl_server_identifier","pterodactyl_node_id",
-           "connection_address","panel_url"
-         ) VALUES ($1,$2,$3,'minecraft',$4,$5,$6,'active','paid',$7,'offline','none',$8,$9,$10,$11,$12,$13)
+           "connection_address","panel_url","expires_at","hourly_activated_at"
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','paid',$8,'offline',$9,'none',$10,$11,$12,$13,$14,$15,$16,$17)
          ON CONFLICT ("external_id") DO UPDATE SET
            "pterodactyl_server_id"=EXCLUDED."pterodactyl_server_id",
            "pterodactyl_server_identifier"=EXCLUDED."pterodactyl_server_identifier",
            "connection_address"=EXCLUDED."connection_address",
            "provisioning_status"=EXCLUDED."provisioning_status",
+           "lifecycle_state"=EXCLUDED."lifecycle_state",
+           "expires_at"=COALESCE("services"."expires_at", EXCLUDED."expires_at"),
+           "hourly_activated_at"=COALESCE("services"."hourly_activated_at", EXCLUDED."hourly_activated_at"),
            "updated_at"=now()`,
         [
           serviceId,
           job.user_id,
           job.invoice_id,
+          productKind,
           job.plan_id,
           srv.name,
           job.location,
           srv.installed ? "ready" : "installing",
+          lifecycleState,
           job.external_id,
           srv.id,
           srv.identifier,
           srv.nodeId,
           srv.connectionAddress,
           config.PTERODACTYL_PANEL_URL ? `${config.PTERODACTYL_PANEL_URL.replace(/\/+$/, "")}/server/${srv.identifier}` : null,
+          expiresAtSql,
+          activatedAtSql,
         ]
       )
       await pool.query(
@@ -410,8 +451,9 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
       })
     } catch (err) {
       const msg = (err as Error).message.slice(0, 300)
-      const retryBackoffSec = Math.min(900, 30 * Math.pow(2, job.attempts))
-      const finalFail = job.attempts >= job.max_attempts
+      const maxAtt = settings.provisioningMaxAttempts || job.max_attempts
+      const retryBackoffSec = Math.min(900, settings.provisioningBackoffBaseSec * Math.pow(2, job.attempts))
+      const finalFail = job.attempts >= maxAtt
       await pool.query(
         `UPDATE "provisioning_jobs"
          SET "status" = $2, "last_error" = $3,
@@ -420,8 +462,20 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
          WHERE "id" = $1`,
         [job.id, finalFail ? "failed" : "pending", msg, finalFail, retryBackoffSec]
       )
+      if (finalFail && job.service_id) {
+        await pool.query(
+          `UPDATE "services" SET "provisioning_status" = 'failed', "lifecycle_state" = 'provisioning_failed', "updated_at" = now() WHERE "id" = $1`,
+          [job.service_id]
+        ).catch(() => undefined)
+      }
     }
   }
+  await recordWorkerHeartbeat("provisioning", {
+    ok: true,
+    durationMs: Date.now() - startedAt,
+    processed,
+    meta: { enabled: config.PROVISIONING_ENABLED, bridgeConnected: isBridgeConfigured() },
+  })
   return { processed }
 }
 

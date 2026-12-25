@@ -9,6 +9,7 @@ import {
 import { getSessionFromRequest } from "../auth.ts"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { getAutomationSettings, reserveCheckoutCapacity } from "../lib/automation.ts"
 import { reserveCouponAtomically, validateCouponForOrder } from "../lib/coupons.ts"
 import { isStaffRole } from "../lib/roles.ts"
 import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
@@ -517,6 +518,19 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
           `UPDATE "invoices" SET "coupon_redemption_id" = $2 WHERE "id" = $1`,
           [createdRow.id, redemptionId]
         )
+      }
+
+      // Reserve capacity during checkout window using Owner-configured TTL
+      const autoSettings = await getAutomationSettings(client)
+      const ramGbForResv = Number((finalSelection as { ramGb?: number }).ramGb ?? 0)
+      if (ramGbForResv > 0 && autoSettings.checkoutCapacityReserveMinutes > 0) {
+        await reserveCheckoutCapacity(client, {
+          invoiceId: createdRow.id,
+          locationNameOrSlug: createdRow.location,
+          memoryMb: ramGbForResv * 1024,
+          diskMb: Math.max(4096, ramGbForResv * 4096),
+          ttlMinutes: autoSettings.checkoutCapacityReserveMinutes,
+        })
       }
 
       const notificationPayload = {
