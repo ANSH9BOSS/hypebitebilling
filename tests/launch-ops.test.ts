@@ -12,7 +12,6 @@ describe("Phase 1–5 Launch Readiness Invariants", () => {
 
   it("keeps migration 026 safe by default with targeted seq_scan indexes", () => {
     const mig = fs.readFileSync("server/db/migrations/026_monitoring_beta_launch_legal.sql", "utf8")
-    expect(mig).toContain("notification_jobs_queue_idx")
     expect(mig).toContain("invoices_awaiting_due_idx")
     expect(mig).toContain("services_active_renewal_idx")
     expect(mig).toContain(`"discord_alerts_enabled" boolean NOT NULL DEFAULT false`)

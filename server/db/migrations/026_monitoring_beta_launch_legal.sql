@@ -5,11 +5,7 @@
 -- 4. Private Beta management (invites, testers, isolated test credits, bug reports)
 -- 5. Launch Control Center flags
 
--- 1. Performance Indexes (fixes seq_scans on notification_jobs, invoices, services)
-CREATE INDEX IF NOT EXISTS "notification_jobs_queue_idx"
-  ON "notification_jobs" ("next_attempt_at", "created_at")
-  WHERE "status" IN ('pending', 'queued', 'retry');
-
+-- 1. Performance Indexes (notification_jobs_due_idx already exists; add invoices & services partial indexes)
 CREATE INDEX IF NOT EXISTS "invoices_awaiting_due_idx"
   ON "invoices" ("due_at", "created_at")
   WHERE "status" = 'awaiting_payment';
