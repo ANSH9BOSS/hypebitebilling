@@ -14,7 +14,6 @@ import {
   ResetPasswordCard,
   VerifyEmailCard,
 } from "./components/auth/auth-pages"
-import { ProtectedSubView } from "./components/auth/role-views"
 import { AnnouncementsView } from "./components/dashboard/announcements-view"
 import { DashboardOverview } from "./components/dashboard/dashboard-overview"
 import { QuotesView } from "./components/dashboard/quotes-view"
@@ -23,6 +22,7 @@ import { ServicesView } from "./components/dashboard/services-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
 import { TicketsView } from "./components/dashboard/tickets-view"
 import { OwnerConsoleView } from "./components/owner/owner-console"
+const AdminApp = React.lazy(() => import("./components/admin/admin-app"))
 import { apiJson, sanitizeNextPath, type MeResponse, type PendingDiscordPayload } from "./lib/auth-client"
 import { Footer } from "./components/layout/footer"
 import { Navbar } from "./components/layout/navbar"
@@ -343,13 +343,11 @@ export default function App() {
       )
     }
 
-    if (!storefrontApi.isPreviewMode && pathname === "/admin") {
+    if (!storefrontApi.isPreviewMode && (pathname === "/admin" || pathname.startsWith("/admin/"))) {
       return (
-        <ProtectedSubView
-          title="Admin audit logs"
-          endpoint="/api/admin/audit-logs"
-          onNavigate={(to) => navigate(to)}
-        />
+        <React.Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Loading HypeBite Admin…</div>}>
+          <AdminApp pathname={pathname} user={user} onSignOut={() => void handleSignOut()} />
+        </React.Suspense>
       )
     }
 
@@ -491,9 +489,16 @@ export default function App() {
     return <LandingPage isSignedIn={Boolean(user)} />
   }
 
+  const isAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/")
+
   return (
     <ThemeProvider>
       <MotionConfig reducedMotion="user">
+        {isAdminRoute ? (
+          <div className="relative min-h-screen text-foreground">
+            {renderRoute()}
+          </div>
+        ) : (
         <div className="relative flex min-h-screen flex-col text-foreground">
           <AppBackground />
 
@@ -517,6 +522,7 @@ export default function App() {
             <Footer />
           </div>
         </div>
+        )}
       </MotionConfig>
     </ThemeProvider>
   )

@@ -64,11 +64,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 function mapMeToAuthUser(me: MeResponse): AuthUser | null {
   if (!me.authenticated || !me.user) return null
   const isStaff = Boolean(me.user.isStaff)
+  const role = me.user.role === "owner" ? "owner" : isStaff ? "staff" : "customer"
   return {
     id: me.user.id,
     email: me.user.email,
     name: me.user.name,
-    role: isStaff ? "staff" : "customer",
+    role,
     emailVerified: me.user.emailVerified,
     mfaEnabled: me.user.twoFactorEnabled,
     mfaVerified: Boolean(me.session?.mfaVerified),

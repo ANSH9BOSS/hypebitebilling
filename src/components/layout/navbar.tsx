@@ -116,6 +116,14 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
               >
                 Security
               </RouteLink>
+              {user.role === "owner" && (
+                <RouteLink
+                  to="/admin"
+                  className="inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg border border-silver/40 bg-accent px-3 text-sm font-semibold text-foreground transition-colors hover:border-silver focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  Admin Panel
+                </RouteLink>
+              )}
               <RouteLink
                 to="/dashboard"
                 className="inline-flex min-h-9 items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -208,6 +216,14 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
                   >
                     Security
                   </RouteLink>
+                  {user.role === "owner" && (
+                    <RouteLink
+                      to="/admin"
+                      className="flex min-h-11 items-center justify-center rounded-lg border border-silver/45 bg-accent text-sm font-semibold text-foreground"
+                    >
+                      Admin Panel
+                    </RouteLink>
+                  )}
                   <RouteLink
                     to="/dashboard"
                     className="flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border bg-card text-sm font-medium text-foreground"

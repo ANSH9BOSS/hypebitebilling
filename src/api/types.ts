@@ -16,7 +16,7 @@ import type {
   VpsPlatform,
 } from "../catalog/types"
 
-export type UserRole = "customer" | "staff"
+export type UserRole = "customer" | "staff" | "owner"
 
 export type NextAuthStep = "verify_email" | "verify_mfa" | "link_discord" | "signed_in"
 

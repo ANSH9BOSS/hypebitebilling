@@ -10,6 +10,7 @@ import { config } from "./config.ts"
 import { getPool } from "./db/pool.ts"
 import { attachRequestId, csrfOriginGuard, noStoreApiCache, pgRateLimit, redactSensitive } from "./middleware/security.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
+import { adminRouter } from "./routes/admin.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
@@ -137,6 +138,7 @@ export function createApp() {
   app.use("/api", customerExtRouter)
   app.use("/api", serviceMgmtRouter)
   app.use("/api", dashboardRouter)
+  app.use("/api/admin", adminRouter)
   app.use("/api/owner", ownerRouter)
   app.use("/api/owner", ownerOpsRouter)
   app.use("/api", protectedRouter)
