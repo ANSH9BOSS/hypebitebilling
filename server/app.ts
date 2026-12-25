@@ -21,6 +21,7 @@ import { adminMappingsRouter, publicMappingsRouter } from "./routes/deployment-m
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
+import { emailOtpRouter } from "./routes/email-otp.ts"
 import { ownerRouter } from "./routes/owner.ts"
 import { ownerOpsRouter } from "./routes/owner-ops.ts"
 import { cashfreeWebhookHandler, paymentsRouter } from "./routes/payments.ts"
@@ -121,6 +122,7 @@ export function createApp() {
     discordCallbackHandler
   )
   app.use("/api/auth/discord", express.json({ limit: "32kb" }), discordRouter)
+  app.use("/api/auth/otp", express.json({ limit: "16kb" }), emailOtpRouter)
 
   // Raw-body provider webhook MUST be mounted BEFORE global express.json()
   app.post(

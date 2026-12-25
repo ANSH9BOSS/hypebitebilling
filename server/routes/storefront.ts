@@ -14,6 +14,7 @@ import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
 import { loadUserProfile, toBillingSnapshot } from "./profile.ts"
 import { checkLocationAvailabilityForOrder } from "./locations-logging.ts"
+import { validatePlanDeploymentChoice } from "../lib/plan-deployment.ts"
 import { getUserRestrictions } from "./customer-mgmt.ts"
 import type {
   HostingLocation,
@@ -132,6 +133,7 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
   const schema = z.object({
     selection: z.unknown(),
     location: z.string(),
+    eggId: z.number().int().positive().optional(),
     expectedTotalPaise: z.number().finite().optional(),
   })
   const parsed = schema.safeParse(req.body)
@@ -146,23 +148,65 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
       parsed.data.location,
       parsed.data.expectedTotalPaise
     )
-    const sel = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string }
+    const sel = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string; ramGb?: number; eggId?: number }
+    const requestedEggId = parsed.data.eggId ?? sel.eggId ?? null
     const locCheck = await checkLocationAvailabilityForOrder(getPool(), {
       location: computed.quote.location,
       productKind: sel.kind ?? computed.productKind,
       planId: sel.planId ?? computed.planId,
       tier: sel.tier,
     })
+    const deployCheck = await validatePlanDeploymentChoice(getPool(), {
+      planId: sel.planId ?? computed.planId,
+      productKind: sel.kind ?? computed.productKind,
+      tier: sel.tier,
+      ramGb: sel.ramGb,
+      location: computed.quote.location,
+      eggId: requestedEggId,
+      requireEgg: false,
+    })
+    const enrichedSelection =
+      deployCheck.ok && deployCheck.selectedEgg
+        ? {
+            ...computed.canonicalSelection,
+            eggId: deployCheck.selectedEgg.eggId,
+            eggName: deployCheck.selectedEgg.name,
+            nestId: deployCheck.selectedEgg.nestId,
+            nestName: deployCheck.selectedEgg.nestName,
+          }
+        : computed.canonicalSelection
+    const availableLocs =
+      deployCheck.ok && deployCheck.options.mapped && deployCheck.options.locations.length > 0
+        ? deployCheck.options.locations.filter((l) => l.selectable).map((l) => l.name)
+        : !deployCheck.ok
+          ? deployCheck.availableLocations
+          : locCheck.availableLocations
+
     if (!locCheck.allowed) {
       res.json({
         ...computed.quote,
+        selection: enrichedSelection,
         unavailable: true,
         unavailableReason: locCheck.reason,
-        availableLocations: locCheck.availableLocations,
+        availableLocations: availableLocs,
       })
       return
     }
-    res.json({ ...computed.quote, availableLocations: locCheck.availableLocations })
+    if (!deployCheck.ok) {
+      res.json({
+        ...computed.quote,
+        selection: enrichedSelection,
+        unavailable: deployCheck.code === "LOCATION_UNAVAILABLE",
+        unavailableReason: deployCheck.code === "LOCATION_UNAVAILABLE" ? deployCheck.error : undefined,
+        availableLocations: deployCheck.availableLocations,
+      })
+      return
+    }
+    res.json({
+      ...computed.quote,
+      selection: enrichedSelection,
+      availableLocations: availableLocs,
+    })
   } catch (err) {
     if (err instanceof QuoteValidationError) {
       res.status(err.status).json({ error: err.message, code: err.code })
@@ -183,6 +227,7 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
     idempotencyKey: z.string().min(8).max(128).optional(),
     selection: z.unknown(),
     location: z.string(),
+    eggId: z.number().int().positive().optional(),
     confirmedTotalPaise: z.number().int().nonnegative(),
   })
   const parsed = schema.safeParse(req.body)
@@ -247,7 +292,12 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
     return
   }
 
-  const selForLoc = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string }
+  const selForLoc = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string; ramGb?: number; eggId?: number }
+  const requestedEggId =
+    parsed.data.eggId ??
+    (parsed.data.selection && typeof parsed.data.selection === "object"
+      ? Number((parsed.data.selection as Record<string, unknown>).eggId || 0) || null
+      : null)
   const locAvail = await checkLocationAvailabilityForOrder(getPool(), {
     location: computed.quote.location,
     productKind: selForLoc.kind ?? computed.productKind,
@@ -262,6 +312,48 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
     })
     return
   }
+
+  const deployCheck = await validatePlanDeploymentChoice(getPool(), {
+    planId: selForLoc.planId ?? computed.planId,
+    productKind: selForLoc.kind ?? computed.productKind,
+    tier: selForLoc.tier,
+    ramGb: selForLoc.ramGb,
+    location: computed.quote.location,
+    eggId: requestedEggId,
+    requireEgg: true,
+  })
+  if (!deployCheck.ok) {
+    res.status(deployCheck.status).json({
+      error: deployCheck.error,
+      code: deployCheck.code,
+      availableLocations: deployCheck.availableLocations,
+    })
+    return
+  }
+
+  const finalSelection = deployCheck.selectedEgg
+    ? {
+        ...computed.canonicalSelection,
+        eggId: deployCheck.selectedEgg.eggId,
+        eggName: deployCheck.selectedEgg.name,
+        nestId: deployCheck.selectedEgg.nestId,
+        nestName: deployCheck.selectedEgg.nestName,
+        location: computed.quote.location,
+      }
+    : {
+        ...computed.canonicalSelection,
+        location: computed.quote.location,
+      }
+  const finalLineItems = deployCheck.selectedEgg
+    ? computed.lineItems.map((item, idx) =>
+        idx === 0
+          ? {
+              ...item,
+              detail: `${item.detail} · ${deployCheck.selectedEgg!.name}`,
+            }
+          : item
+      )
+    : computed.lineItems
 
   const invoiceId = generateId()
   const dueAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
@@ -313,8 +405,8 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
           computed.productKind,
           computed.planId,
           computed.planName,
-          JSON.stringify(computed.canonicalSelection),
-          JSON.stringify(computed.lineItems),
+          JSON.stringify(finalSelection),
+          JSON.stringify(finalLineItems),
           computed.quote.subtotalPaise,
           computed.quote.totalPaise,
           ctx.user.email,

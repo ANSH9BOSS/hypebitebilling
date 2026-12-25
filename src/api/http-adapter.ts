@@ -159,24 +159,40 @@ export const httpAdapter: StorefrontApiAdapter = {
   },
 
   async signIn(input) {
-    const res = await authClient.signIn.email({
-      email: input.email.trim().toLowerCase(),
-      password: input.password,
+    const email = input.email.trim().toLowerCase()
+    const res = await fetch(`${API_BASE}/api/auth/otp/login`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password: input.password }),
     })
-    if (res.error) {
-      throw new Error(
-        res.error.status === 429
-          ? "Too many sign-in attempts. Please wait a minute and try again."
-          : "Invalid email or password. Try again."
-      )
+    if (!res.ok) {
+      let message = "Invalid email or password. Try again."
+      try {
+        const body = (await res.json()) as { error?: string }
+        if (body.error) message = body.error
+      } catch {
+        if (res.status === 429) {
+          message = "Too many sign-in attempts. Please wait a minute and try again."
+        }
+      }
+      throw new Error(message)
     }
-    const data = res.data as { twoFactorRedirect?: boolean } | null
-    if (data?.twoFactorRedirect) {
+
+    const data = (await res.json()) as {
+      status: "totp_mfa" | "email_otp" | "signed_in"
+      maskedEmail?: string
+      emailVerified?: boolean
+      expiresInSeconds?: number
+      resendCooldownSeconds?: number
+    }
+
+    if (data.status === "totp_mfa") {
       return {
         user: {
           id: "pending-mfa",
-          email: input.email.trim().toLowerCase(),
-          name: input.email.split("@")[0] ?? "Staff",
+          email,
+          name: email.split("@")[0] ?? "User",
           role: "staff",
           emailVerified: true,
           mfaEnabled: true,
@@ -184,8 +200,29 @@ export const httpAdapter: StorefrontApiAdapter = {
           discord: null,
         },
         nextStep: "verify_mfa",
+        maskedEmail: data.maskedEmail,
       }
     }
+
+    if (data.status === "email_otp") {
+      return {
+        user: {
+          id: "pending-email-otp",
+          email,
+          name: email.split("@")[0] ?? "Customer",
+          role: "customer",
+          emailVerified: Boolean(data.emailVerified),
+          mfaEnabled: false,
+          mfaVerified: false,
+          discord: null,
+        },
+        nextStep: "verify_email_otp",
+        maskedEmail: data.maskedEmail,
+        expiresInSeconds: data.expiresInSeconds,
+        resendCooldownSeconds: data.resendCooldownSeconds,
+      }
+    }
+
     return fetchAuthStep()
   },
 
@@ -217,6 +254,26 @@ export const httpAdapter: StorefrontApiAdapter = {
       throw new Error(res.error.message || "That code did not match. Try again.")
     }
     return fetchAuthStep()
+  },
+
+  async verifyEmailOtp(code) {
+    await apiFetch<{ ok: true }>("/api/auth/otp/verify", {
+      method: "POST",
+      body: JSON.stringify({ code: code.trim() }),
+    })
+    return fetchAuthStep()
+  },
+
+  async resendEmailOtp() {
+    return apiFetch<{ maskedEmail?: string; resendCooldownSeconds?: number }>("/api/auth/otp/resend", {
+      method: "POST",
+    })
+  },
+
+  async cancelEmailOtp() {
+    await apiFetch<{ ok: true }>("/api/auth/otp/cancel", {
+      method: "DELETE",
+    }).catch(() => undefined)
   },
 
   async linkDiscord() {

@@ -1,3 +1,4 @@
+import { getPlanDeploymentOptions } from "../lib/plan-deployment.ts"
 import { mappingProblem } from "../lib/mapping-selection.ts"
 import { Router } from "express"
 import { z } from "zod"
@@ -146,40 +147,17 @@ async function buildAllPlans(): Promise<PlanCatalogItem[]> {
 
 publicMappingsRouter.get("/plans/:planId/deployment", async (req, res) => {
   const planId = String(req.params.planId ?? "").trim()
-  const pool = getPool()
-  const { rows } = await pool.query(
-    `SELECT "eligible_location_slugs","egg_id","egg_name","egg_configs_json","enabled"
-     FROM "pterodactyl_plan_mappings"
-     WHERE "plan_id" = $1 AND "enabled" = true
-     ORDER BY "updated_at" DESC LIMIT 1`,
-    [planId]
-  )
-  if (!rows[0]) {
-    res.json({ mapped: false, locations: [], software: [] })
-    return
-  }
-  const m = rows[0]
-  const slugs: string[] = Array.isArray(m.eligible_location_slugs) ? m.eligible_location_slugs : []
-  const { rows: locs } = slugs.length > 0
-    ? await pool.query(`SELECT "slug","name","flag_emoji","status","enabled","maintenance_mode" FROM "billing_locations" WHERE "slug" = ANY($1::text[]) AND "enabled" = true AND "visible" AND "accept_new_orders" AND "maintenance_mode" = false ORDER BY "display_order"`, [slugs])
-    : await pool.query(`SELECT "slug","name","flag_emoji","status","enabled","maintenance_mode" FROM "billing_locations" WHERE "enabled" = true AND "maintenance_mode" = false ORDER BY "display_order"`)
+  const productKind = typeof req.query.productKind === "string" ? req.query.productKind : undefined
+  const tier = typeof req.query.tier === "string" ? req.query.tier : undefined
+  const ramGb = req.query.ramGb !== undefined ? Number(req.query.ramGb) : undefined
 
-  const configs = Array.isArray(m.egg_configs_json) ? m.egg_configs_json : []
-  const customerSoftware = configs
-    .filter((c: Record<string, unknown>) => c.enabled !== false && c.customerSelectable !== false && !c.ownerOnly)
-    .map((c: Record<string, unknown>) => ({
-      eggId: Number(c.eggId),
-      name: String(c.name ?? ""),
-      isDefault: Number(c.eggId) === Number(m.egg_id),
-    }))
-
-  res.json({
-    mapped: true,
-    defaultEggId: Number(m.egg_id),
-    defaultEggName: String(m.egg_name ?? ""),
-    locations: locs.map((l) => ({ slug: l.slug, name: l.name, flag: l.flag_emoji, status: l.status })),
-    software: customerSoftware,
+  const options = await getPlanDeploymentOptions(getPool(), {
+    planId,
+    productKind,
+    tier,
+    ramGb: Number.isFinite(ramGb) ? ramGb : undefined,
   })
+  res.json(options)
 })
 
 // ---------- ADMIN MAPPINGS BOOTSTRAP ----------

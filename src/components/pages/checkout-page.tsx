@@ -3,11 +3,13 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Cpu,
   FileText,
   Loader2,
   Lock,
   Mail,
   RefreshCw,
+  Search,
 } from "lucide-react"
 import { motion } from "motion/react"
 import * as React from "react"
@@ -86,7 +88,9 @@ export function CheckoutPage({
   onRequireAuth,
   onInvoiceCreated,
 }: CheckoutPageProps) {
-  const [location, setLocation] = React.useState<HostingLocation>("Mumbai")
+  const [location, setLocation] = React.useState<HostingLocation>(
+    () => (order?.location as HostingLocation | undefined) ?? "Mumbai"
+  )
   const [availableLocs, setAvailableLocs] = React.useState<
     Array<{
       id: string
@@ -100,6 +104,20 @@ export function CheckoutPage({
       priceAdjustValue: number
     }>
   >([])
+  const [availableEggs, setAvailableEggs] = React.useState<
+    Array<{
+      eggId: number
+      nestId: number
+      name: string
+      nestName: string
+      isDefault: boolean
+    }>
+  >([])
+  const [selectedEggId, setSelectedEggId] = React.useState<number | null>(
+    () => order?.eggId ?? null
+  )
+  const [eggSearch, setEggSearch] = React.useState("")
+  const [deployLoaded, setDeployLoaded] = React.useState(false)
   const [quote, setQuote] = React.useState<QuoteResponse | null>(null)
   const [quoteLoading, setQuoteLoading] = React.useState(false)
   const [quoteError, setQuoteError] = React.useState<string | null>(null)
@@ -118,6 +136,7 @@ export function CheckoutPage({
   React.useEffect(() => {
     if (!order || storefrontApi.isPreviewMode) return
     let active = true
+    setDeployLoaded(false)
     const params = new URLSearchParams({
       productKind: order.kind,
       planId: order.planId,
@@ -125,14 +144,57 @@ export function CheckoutPage({
     if ("tier" in order && order.tier) params.set("tier", order.tier)
     if ("ramGb" in order && typeof order.ramGb === "number") params.set("ramGb", String(order.ramGb))
     void (async () => {
-      const res = await apiJson<{ items: typeof availableLocs }>(`/api/checkout/locations?${params.toString()}`)
-      if (!active || !res.ok || !Array.isArray(res.data.items) || res.data.items.length === 0) return
-      setAvailableLocs(res.data.items)
+      const [deployRes, locRes] = await Promise.all([
+        apiJson<{
+          mapped: boolean
+          defaultEggId: number | null
+          defaultEggName: string | null
+          locations: typeof availableLocs
+          software: typeof availableEggs
+        }>(`/api/public/plans/${encodeURIComponent(order.planId)}/deployment?${params.toString()}`),
+        apiJson<{ items: typeof availableLocs }>(`/api/checkout/locations?${params.toString()}`),
+      ])
+      if (!active) return
+      setDeployLoaded(true)
+
+      const nextLocs =
+        deployRes.ok && deployRes.data.mapped && deployRes.data.locations.length > 0
+          ? deployRes.data.locations
+          : locRes.ok && Array.isArray(locRes.data.items)
+            ? locRes.data.items
+            : []
+      if (nextLocs.length > 0) {
+        setAvailableLocs(nextLocs)
+        setLocation((prev) => {
+          const desired = order.location ?? prev
+          const match = nextLocs.find(
+            (l) =>
+              l.selectable &&
+              (l.name.toLowerCase() === desired.toLowerCase() || l.slug.toLowerCase() === desired.toLowerCase())
+          )
+          if (match) return match.name as HostingLocation
+          const firstSelectable = nextLocs.find((l) => l.selectable)
+          return (firstSelectable ? firstSelectable.name : prev) as HostingLocation
+        })
+      }
+
+      if (deployRes.ok && Array.isArray(deployRes.data.software)) {
+        setAvailableEggs(deployRes.data.software)
+        setSelectedEggId((prev) => {
+          const desired = order.eggId ?? prev
+          if (desired && deployRes.data.software.some((e) => e.eggId === desired)) {
+            return desired
+          }
+          return null
+        })
+      } else {
+        setAvailableEggs([])
+      }
     })()
     return () => {
       active = false
     }
-  }, [order?.kind, order?.planId])
+  }, [order?.kind, order?.planId, order?.location, order?.eggId])
 
   React.useEffect(() => {
     if (!user || storefrontApi.isPreviewMode) {
@@ -178,6 +240,19 @@ export function CheckoutPage({
     setReusedIdempotency(false)
   }, [order?.planId, order?.kind, location])
 
+  const selectedEgg = React.useMemo(
+    () => availableEggs.find((e) => e.eggId === selectedEggId) ?? null,
+    [availableEggs, selectedEggId]
+  )
+  const eggRequired = availableEggs.length > 0 && !selectedEgg
+  const filteredEggs = React.useMemo(() => {
+    const q = eggSearch.trim().toLowerCase()
+    if (!q) return availableEggs
+    return availableEggs.filter(
+      (e) => e.name.toLowerCase().includes(q) || e.nestName.toLowerCase().includes(q)
+    )
+  }, [availableEggs, eggSearch])
+
   const loadQuote = React.useCallback(async () => {
     if (!order) return
     setQuoteLoading(true)
@@ -187,6 +262,7 @@ export function CheckoutPage({
       const next = await storefrontApi.getQuote({
         selection: order,
         location,
+        ...(selectedEggId ? { eggId: selectedEggId } : {}),
         expectedTotalPaise: order.unitPricePaise,
       })
       setQuote(next)
@@ -197,7 +273,7 @@ export function CheckoutPage({
     } finally {
       setQuoteLoading(false)
     }
-  }, [order, location])
+  }, [order, location, selectedEggId])
 
   React.useEffect(() => {
     if (order && !receipt) {
@@ -207,6 +283,10 @@ export function CheckoutPage({
 
   const handleSubmit = async () => {
     if (!order || !quote || quote.unavailable || submitLockRef.current) return
+    if (eggRequired) {
+      setSubmitError("Select your preferred server software (egg) before issuing your invoice.")
+      return
+    }
     if (quote.priceChanged && !priceConfirmed) {
       setSubmitError("Confirm the updated quote total before issuing your invoice.")
       return
@@ -226,6 +306,7 @@ export function CheckoutPage({
         idempotencyKey: idempotencyKeyRef.current,
         selection: order,
         location,
+        ...(selectedEggId ? { eggId: selectedEggId } : {}),
         confirmedTotalPaise: quote.totalPaise,
       })
       setReceipt(res.invoice)
@@ -294,7 +375,8 @@ export function CheckoutPage({
                 Invoice created. You can find it under Billing.
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Location: {receipt.location} · Issued to {receipt.customerEmail}
+                Location: {receipt.location}
+                {receipt.selection?.eggName ? ` · Software: ${receipt.selection.eggName}` : ""} · Issued to {receipt.customerEmail}
               </p>
             </div>
             <div className="text-left sm:text-right">
@@ -528,6 +610,84 @@ export function CheckoutPage({
             </div>
           </section>
 
+          {/* Server software (Egg) selector */}
+          <section className="rounded-2xl border border-border bg-card p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold uppercase tracking-[0.12em] text-silver/80">
+                <Cpu className="size-4" aria-hidden="true" />
+                Server software (Egg)
+                {availableEggs.length > 0 && <span className="text-warning">*</span>}
+              </h2>
+              {selectedEgg && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
+                  <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                  {selectedEgg.name}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Choose the compatible software image to install on your server.
+            </p>
+            {!deployLoaded && !storefrontApi.isPreviewMode ? (
+              <div className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                Loading compatible software...
+              </div>
+            ) : availableEggs.length === 0 ? (
+              <p className="mt-3 text-xs text-muted-foreground">
+                Default software for this plan will be configured automatically during provisioning.
+              </p>
+            ) : (
+              <>
+                {availableEggs.length > 6 && (
+                  <div className="relative mt-3">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={eggSearch}
+                      onChange={(e) => setEggSearch(e.target.value)}
+                      placeholder="Search available software..."
+                      className="h-9 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-ring"
+                    />
+                  </div>
+                )}
+                <div className="mt-4 grid gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Server software egg">
+                  {filteredEggs.map((egg) => {
+                    const selected = selectedEggId === egg.eggId
+                    return (
+                      <button
+                        key={egg.eggId}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => setSelectedEggId(egg.eggId)}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-left transition-colors ${
+                          selected
+                            ? "border-silver bg-accent text-foreground"
+                            : "border-border bg-surface-subtle text-foreground hover:border-silver/45"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold">{egg.name}</div>
+                          {egg.nestName && (
+                            <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                              {egg.nestName}
+                            </div>
+                          )}
+                        </div>
+                        {egg.isDefault && (
+                          <span className="shrink-0 rounded-full border border-silver/30 bg-background px-2 py-0.5 text-[10px] font-medium text-silver">
+                            Recommended
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </>
+            )}
+          </section>
+
           {/* Account readiness */}
           <section className="rounded-2xl border border-border bg-card p-6">
             <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-silver/80">
@@ -689,6 +849,14 @@ export function CheckoutPage({
                     <dt className="text-muted-foreground">Location</dt>
                     <dd className="text-foreground">{quote.location}</dd>
                   </div>
+                  {availableEggs.length > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Software</dt>
+                      <dd className={`truncate max-w-[180px] ${selectedEgg ? "text-foreground" : "text-warning"}`}>
+                        {selectedEgg ? selectedEgg.name : "Select software"}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
 
                 <div className="flex items-baseline justify-between gap-2 border-t border-border pt-4">
@@ -714,6 +882,7 @@ export function CheckoutPage({
                     submitting ||
                     quoteLoading ||
                     Boolean(quote.unavailable) ||
+                    eggRequired ||
                     (Boolean(quote.priceChanged) && !priceConfirmed)
                   }
                   className="inline-flex min-h-12 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
@@ -759,6 +928,7 @@ export function CheckoutPage({
               quoteLoading ||
               !quote ||
               Boolean(quote.unavailable) ||
+              eggRequired ||
               (Boolean(quote.priceChanged) && !priceConfirmed)
             }
             className="inline-flex min-h-11 items-center whitespace-nowrap shrink-0 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground disabled:opacity-45"

@@ -18,7 +18,7 @@ import type {
 
 export type UserRole = "customer" | "staff" | "owner"
 
-export type NextAuthStep = "verify_email" | "verify_mfa" | "link_discord" | "signed_in"
+export type NextAuthStep = "verify_email" | "verify_mfa" | "verify_email_otp" | "link_discord" | "signed_in"
 
 export interface DiscordLinkInfo {
   id: string
@@ -43,12 +43,23 @@ export interface AuthStepResponse {
   user: AuthUser
   nextStep: NextAuthStep
   message?: string
+  maskedEmail?: string
+  expiresInSeconds?: number
+  resendCooldownSeconds?: number
   simulated?: boolean
 }
 
 export type HostingLocation = "Delhi" | "Mumbai" | "Noida"
 
-export type OrderSelection =
+export interface DeploymentChoiceFields {
+  location?: HostingLocation
+  eggId?: number
+  eggName?: string
+  nestId?: number
+  nestName?: string
+}
+
+export type OrderSelection = (
   | {
       kind: "minecraft"
       planId: string
@@ -94,6 +105,8 @@ export type OrderSelection =
       sourceRoute: string
       unitPricePaise: number
     }
+) &
+  DeploymentChoiceFields
 
 export interface CatalogBundle {
   minecraftPlans: MinecraftRecurringPlan[]
@@ -107,6 +120,7 @@ export interface CatalogBundle {
 export interface QuoteRequest {
   selection: OrderSelection
   location: HostingLocation
+  eggId?: number
   /** Client-observed total used to detect server price changes before invoice creation. */
   expectedTotalPaise?: number
 }
@@ -192,6 +206,7 @@ export interface CreateInvoiceRequest {
   idempotencyKey: string
   selection: OrderSelection
   location: HostingLocation
+  eggId?: number
   confirmedTotalPaise: number
 }
 
@@ -223,6 +238,9 @@ export interface StorefrontApiAdapter {
   signUp(input: { name: string; email: string; password: string }): Promise<AuthStepResponse>
   verifyEmail(code: string): Promise<AuthStepResponse>
   verifyMfa(code: string): Promise<AuthStepResponse>
+  verifyEmailOtp(code: string): Promise<AuthStepResponse>
+  resendEmailOtp(): Promise<{ maskedEmail?: string; resendCooldownSeconds?: number }>
+  cancelEmailOtp(): Promise<void>
   linkDiscord(input?: { username?: string }): Promise<AuthStepResponse>
   signOut(): Promise<void>
 

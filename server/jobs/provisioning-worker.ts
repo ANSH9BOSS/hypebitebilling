@@ -270,19 +270,53 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
           continue
         }
 
-        // 5. Create server via native ServerCreationService
+        // 5. Resolve customer-selected egg (strictly validated against mapping's customer-selectable eggs)
+        let selectedEggId = Number(mapping.egg_id)
+        let selectedDockerImage = mapping.docker_image || undefined
+        let selectedStartup = mapping.startup || undefined
+        let selectedEnv: Record<string, string> = mapping.environment_json ?? {}
+
+        if (job.invoice_id) {
+          const { rows: invSelRows } = await pool.query<{ selection_json: { eggId?: number } | null }>(
+            `SELECT "selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`,
+            [job.invoice_id]
+          )
+          const chosenEggId = Number(invSelRows[0]?.selection_json?.eggId || 0)
+          if (chosenEggId > 0) {
+            const eggConfigs = Array.isArray((mapping as Record<string, unknown>).egg_configs_json)
+              ? ((mapping as Record<string, unknown>).egg_configs_json as Record<string, unknown>[])
+              : []
+            const matchedCfg = eggConfigs.find(
+              (c) => Number(c.eggId) === chosenEggId && c.enabled !== false && c.customerSelectable !== false && !c.ownerOnly
+            )
+            if (matchedCfg) {
+              selectedEggId = chosenEggId
+              if (typeof matchedCfg.dockerImage === "string" && matchedCfg.dockerImage.trim()) {
+                selectedDockerImage = matchedCfg.dockerImage.trim()
+              }
+              if (typeof matchedCfg.startup === "string" && matchedCfg.startup.trim()) {
+                selectedStartup = matchedCfg.startup.trim()
+              }
+              if (matchedCfg.environment && typeof matchedCfg.environment === "object") {
+                selectedEnv = matchedCfg.environment as Record<string, string>
+              }
+            }
+          }
+        }
+
+        // 6. Create server via native ServerCreationService
         const created = await callPteroBridge<{ server: BridgeServer }>("servers.create", {
           externalId: job.external_id,
           name: `${job.plan_id} — ${job.location}`,
           ownerId: pteroUser.id,
           nodeId: selectedNode.id,
-          eggId: mapping.egg_id,
+          eggId: selectedEggId,
           memoryMb: requiredMemoryMb,
           diskMb: mapping.disk_mb,
           cpuPercent: mapping.cpu_percent,
-          dockerImage: mapping.docker_image || undefined,
-          startup: mapping.startup || undefined,
-          environment: mapping.environment_json ?? {},
+          dockerImage: selectedDockerImage,
+          startup: selectedStartup,
+          environment: selectedEnv,
           databases: mapping.databases,
           backups: mapping.backups,
           allocationLimit: 1 + mapping.extra_ports,

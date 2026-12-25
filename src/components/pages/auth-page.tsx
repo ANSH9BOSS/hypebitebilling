@@ -63,11 +63,15 @@ export function AuthPage({
 
   // Email verification state
   const [emailCode, setEmailCode] = React.useState("")
+  const [codeMode, setCodeMode] = React.useState<"totp" | "email_otp">("totp")
+  const [maskedEmail, setMaskedEmail] = React.useState<string>("")
+  const [resendMessage, setResendMessage] = React.useState<string | null>(null)
 
   // Discord username input (preview convenience only)
   const [discordHandle, setDiscordHandle] = React.useState("")
 
   const pendingUserRef = React.useRef<AuthUser | null>(user)
+  const codeModeRef = React.useRef<"totp" | "email_otp">("totp")
 
   const routeStep = React.useCallback(
     (nextUser: AuthUser, nextStep: NextAuthStep) => {
@@ -189,8 +193,13 @@ export function AuthPage({
               description: pendingOrder
                 ? "Sign in to issue your invoice and keep your selected plan."
                 : "Access your invoices and hosting account.",
+              codeTitle:
+                codeMode === "email_otp" ? "Email verification code" : "Two-step verification",
               codeDescription:
-                "Enter the 6-digit code from your authenticator app.",
+                codeMode === "email_otp"
+                  ? `Enter the 6-digit code sent to ${maskedEmail || "your email"}. Turn on Authenticator 2FA in Security anytime.`
+                  : "Enter the 6-digit code from your authenticator app.",
+              resend: "Resend code",
             }}
             onForgot={
               !storefrontApi.isPreviewMode
@@ -199,18 +208,57 @@ export function AuthPage({
                   }
                 : undefined
             }
+            onResend={
+              codeMode === "email_otp"
+                ? () => {
+                    setError(null)
+                    setResendMessage(null)
+                    void storefrontApi
+                      .resendEmailOtp()
+                      .then((r) => {
+                        setResendMessage(
+                          `A new 6-digit code was sent to ${r.maskedEmail || maskedEmail || "your email"}.`
+                        )
+                      })
+                      .catch((err) => {
+                        setError(err instanceof Error ? err.message : "Could not resend code yet.")
+                      })
+                  }
+                : undefined
+            }
+            onBackToPassword={() => {
+              setError(null)
+              setResendMessage(null)
+              if (codeModeRef.current === "email_otp") {
+                void storefrontApi.cancelEmailOtp()
+              }
+            }}
             onPassword={async ({ email, password }) => {
               setError(null)
+              setResendMessage(null)
               try {
                 const res = await storefrontApi.signIn({ email, password })
                 pendingUserRef.current = res.user
                 onUserUpdated(res.user)
                 if (res.nextStep === "verify_mfa") {
+                  codeModeRef.current = "totp"
+                  setCodeMode("totp")
+                  setMaskedEmail(res.maskedEmail ?? "")
                   return {
                     status: "mfa",
                     codeDescription: storefrontApi.isPreviewMode
                       ? "Staff verification required. Enter any 6-digit code in preview mode."
                       : "Enter the 6-digit code from your authenticator app.",
+                  }
+                }
+                if (res.nextStep === "verify_email_otp") {
+                  codeModeRef.current = "email_otp"
+                  setCodeMode("email_otp")
+                  const target = res.maskedEmail ?? email
+                  setMaskedEmail(target)
+                  return {
+                    status: "mfa",
+                    codeDescription: `We sent a 6-digit verification code to ${target}. Enable Authenticator 2FA in Security anytime.`,
                   }
                 }
                 if (res.nextStep === "verify_email") {
@@ -230,13 +278,15 @@ export function AuthPage({
               }
             }}
             onCode={async (code) => {
+              setError(null)
+              setResendMessage(null)
               try {
-                const res = await storefrontApi.verifyMfa(code)
+                const res =
+                  codeModeRef.current === "email_otp"
+                    ? await storefrontApi.verifyEmailOtp(code)
+                    : await storefrontApi.verifyMfa(code)
                 pendingUserRef.current = res.user
                 onUserUpdated(res.user)
-                if (res.nextStep === "link_discord") {
-                  return { ok: true }
-                }
                 return { ok: true }
               } catch (err) {
                 return {
@@ -301,6 +351,11 @@ export function AuthPage({
                 {error && (
                   <p role="alert" className="text-destructive">
                     {error}
+                  </p>
+                )}
+                {resendMessage && (
+                  <p className="text-success">
+                    {resendMessage}
                   </p>
                 )}
                 <p>

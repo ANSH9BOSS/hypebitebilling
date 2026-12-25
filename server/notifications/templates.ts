@@ -1009,6 +1009,37 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
   const time = formatUtcTimestamp(payload.occurredAt)
 
   switch (eventType) {
+    case "auth.login_otp": {
+      const code = pickText(payload, ["code"]) ?? "------"
+      const name = pickText(payload, ["name"])
+      const expiresMinutes = Number(payload.expiresMinutes ?? 10)
+      const ipAddress = pickText(payload, ["ipAddress"])
+
+      return renderEmailLayout("Your HypeBite sign-in verification code", {
+        tone: "info",
+        statusLabel: "Sign-in Code",
+        preheader: `Your one-time HypeBite sign-in code is ${code}. Expires in ${expiresMinutes} minutes.`,
+        heading: "Sign-in verification code",
+        greeting: name ? `Hi ${name},` : undefined,
+        paragraphs: [
+          "Enter this 6-digit code on the sign-in screen to finish accessing your HypeBite account.",
+          `For instant sign-in with an authenticator app next time, enable two-factor authentication in Account Security.`,
+        ],
+        rows: [
+          { label: "Verification code", value: code, monospace: true },
+          { label: "Expires in", value: `${expiresMinutes} minutes` },
+          ...(ipAddress ? [{ label: "Requested from IP", value: ipAddress, monospace: true }] : []),
+        ],
+        notice: {
+          tone: "warning",
+          text: "Never share this code with anyone. HypeBite staff will never ask for it.",
+        },
+        cta: { label: "Review account security", url: securityUrl },
+        footerNote:
+          "If you did not try to sign in, someone may know your password. Reset your password and turn on two-factor authentication immediately.",
+      })
+    }
+
     case "auth.email_verification": {
       const isEmailChange = Boolean(payload.isEmailChange)
       const url = sanitizeHttpUrl(payload.url, billingUrl("/verify-email"))

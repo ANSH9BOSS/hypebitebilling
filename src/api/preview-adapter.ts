@@ -468,6 +468,29 @@ export const previewAdapter: StorefrontApiAdapter = {
     }
   },
 
+  async verifyEmailOtp(code): Promise<AuthStepResponse> {
+    await delay(320)
+    const user = readJson<AuthUser | null>(USER_KEY, null)
+    if (!user) throw new Error("No active sign-in session found.")
+    if (code.replace(/\D/g, "").length !== 6) {
+      throw new Error("Enter the 6-digit verification code.")
+    }
+    return {
+      user,
+      nextStep: computeNextAuthStep(user),
+      simulated: true,
+    }
+  },
+
+  async resendEmailOtp() {
+    await delay(250)
+    return { resendCooldownSeconds: 45 }
+  },
+
+  async cancelEmailOtp() {
+    return
+  },
+
   async linkDiscord(input): Promise<AuthStepResponse> {
     await delay(420)
     const user = readJson<AuthUser | null>(USER_KEY, null)
