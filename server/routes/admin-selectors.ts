@@ -18,7 +18,7 @@ adminSelectorsRouter.get("/selectors/catalog", async (_req, res) => {
     pool.query(`SELECT * FROM "catalog_plans"`),
     pool.query(`SELECT * FROM "product_categories" ORDER BY "sort_order" ASC, "name" ASC`).catch(() => ({ rows: [] as Record<string, unknown>[] })),
     pool.query(`SELECT * FROM "hourly_lab_settings" WHERE "id"='default' LIMIT 1`).catch(() => ({ rows: [] as Record<string, unknown>[] })),
-    pool.query(`SELECT * FROM "pterodactyl_plan_mappings"`).catch(() => ({ rows: [] as Record<string, unknown>[] })),
+    pool.query(`SELECT * FROM "pterodactyl_plan_mappings" WHERE is_available AND enabled ORDER BY updated_at,id`).catch(() => ({ rows: [] as Record<string, unknown>[] })),
   ])
 
   const overrideMap = new Map<string, Record<string, unknown>>()

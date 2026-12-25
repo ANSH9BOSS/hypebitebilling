@@ -443,7 +443,7 @@ adminRouter.get("/allocations", async (req, res) => {
   }
 })
 adminRouter.get("/mappings", async (_req, res) => {
-  const { rows } = await getPool().query(`SELECT * FROM "pterodactyl_plan_mappings" ORDER BY "plan_id"`)
+  const { rows } = await getPool().query(`SELECT id,plan_id,egg_name,enabled,updated_at FROM pterodactyl_plan_mappings ORDER BY plan_id`)
   res.json({ items: rows })
 })
 adminRouter.get("/pterodactyl", async (_req, res) => {

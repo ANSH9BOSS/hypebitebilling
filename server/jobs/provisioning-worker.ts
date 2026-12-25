@@ -1,3 +1,4 @@
+import { mappingLocationSQL } from "../lib/mapping-selection.ts"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import {
@@ -119,6 +120,7 @@ interface JobRow {
   environment: string
   external_id: string
   plan_id: string
+  mapping_id: string | null
   location: string
   attempts: number
   max_attempts: number
@@ -182,6 +184,10 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         startup: string
         environment_json: Record<string, string>
         eligible_node_ids: number[]
+        location_nodes: number[] | null
+        min_ram_reserve_mb: number
+        min_disk_reserve_mb: number
+        max_servers_per_node: number | null
         eligible_location_ids: Record<string, number>
         allocation_strategy: "least_allocated" | "most_free_ram" | "round_robin"
         cpu_percent: number
@@ -192,8 +198,13 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         extra_ports: number
         is_available: boolean
       }>(
-        `SELECT * FROM "pterodactyl_plan_mappings" WHERE "plan_id" = $1 AND "is_available" = true LIMIT 1`,
-        [job.plan_id]
+        `SELECT m.*, (SELECT l.eligible_node_ids FROM billing_locations l
+             WHERE l.slug=ANY(m.eligible_location_slugs) AND l.enabled AND NOT l.maintenance_mode
+               AND (lower(l.name)=lower($2) OR lower(l.slug)=lower($2)) LIMIT 1) AS location_nodes
+           FROM pterodactyl_plan_mappings m WHERE plan_id=$1 AND is_available AND enabled
+           AND ($3::text IS NULL OR id=$3) AND ${mappingLocationSQL}
+           ORDER BY updated_at DESC,id DESC LIMIT 1`,
+        [job.plan_id,job.location,job.mapping_id]
       )
       const mapping = mapRows[0]
       if (!mapping) {
@@ -240,11 +251,14 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         const { nodes } = await callPteroBridge<{ nodes: BridgeNode[] }>("nodes.list")
         const locId = mapping.eligible_location_ids?.[job.location]
         const requiredMemoryMb = Math.max(128, Number(mapping.memory_mb) || 2048)
-        const selectedNode = selectBestEligibleNode(nodes, {
+        const candidates = nodes.filter(n =>
+          (!mapping.location_nodes || mapping.location_nodes.includes(n.id)) &&
+          (!mapping.max_servers_per_node || n.serverCount < mapping.max_servers_per_node))
+        const selectedNode = selectBestEligibleNode(candidates, {
           eligibleNodeIds: mapping.eligible_node_ids,
           eligibleLocationIds: locId ? [locId] : undefined,
-          requiredMemoryMb,
-          requiredDiskMb: mapping.disk_mb,
+          requiredMemoryMb: requiredMemoryMb + mapping.min_ram_reserve_mb,
+          requiredDiskMb: mapping.disk_mb + mapping.min_disk_reserve_mb,
           requiredAllocations: 1,
           strategy: mapping.allocation_strategy,
         })

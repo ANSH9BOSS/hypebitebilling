@@ -1,3 +1,4 @@
+import { mappingLocationSQL } from "../lib/mapping-selection.ts"
 import { Router } from "express"
 import { z } from "zod"
 import {
@@ -747,8 +748,9 @@ apiV1Router.post("/invoices", invoiceLimiter, requireOnboardingComplete, async (
         })
       }
       const { rows: mapBlock } = await client.query<{ is_available: boolean }>(
-        `SELECT "is_available" FROM "pterodactyl_plan_mappings" WHERE "plan_id" = $1 LIMIT 1`,
-        [q.plan_id]
+        `SELECT bool_or(m.enabled AND m.is_available AND ${mappingLocationSQL})
+         AS is_available FROM pterodactyl_plan_mappings m WHERE plan_id=$1`,
+        [q.plan_id,q.location]
       )
       if (mapBlock[0] && mapBlock[0].is_available === false) {
         throw Object.assign(new Error("This plan configuration is currently unavailable for new orders."), {

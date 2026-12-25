@@ -1,3 +1,4 @@
+import { mappingProblem } from "../lib/mapping-selection.ts"
 import { Router } from "express"
 import { z } from "zod"
 import { getOfficialCatalogBundle } from "../catalog/authoritative.ts"
@@ -160,7 +161,7 @@ publicMappingsRouter.get("/plans/:planId/deployment", async (req, res) => {
   const m = rows[0]
   const slugs: string[] = Array.isArray(m.eligible_location_slugs) ? m.eligible_location_slugs : []
   const { rows: locs } = slugs.length > 0
-    ? await pool.query(`SELECT "slug","name","flag_emoji","status","enabled","maintenance_mode" FROM "billing_locations" WHERE "slug" = ANY($1::text[]) AND "enabled" = true AND "maintenance_mode" = false ORDER BY "display_order"`, [slugs])
+    ? await pool.query(`SELECT "slug","name","flag_emoji","status","enabled","maintenance_mode" FROM "billing_locations" WHERE "slug" = ANY($1::text[]) AND "enabled" = true AND "visible" AND "accept_new_orders" AND "maintenance_mode" = false ORDER BY "display_order"`, [slugs])
     : await pool.query(`SELECT "slug","name","flag_emoji","status","enabled","maintenance_mode" FROM "billing_locations" WHERE "enabled" = true AND "maintenance_mode" = false ORDER BY "display_order"`)
 
   const configs = Array.isArray(m.egg_configs_json) ? m.egg_configs_json : []
@@ -337,18 +338,24 @@ adminMappingsRouter.post("/bulk-save", async (req, res) => {
 
   const d = parsed.data
   const defaultEggCfg = d.eggConfigs.find((e) => e.eggId === d.defaultEggId)
-  if (!defaultEggCfg) {
-    res.status(400).json({ error: "Default egg must be included in your selected eggs." })
+  if (!defaultEggCfg?.enabled || defaultEggCfg.ownerOnly) {
+    res.status(400).json({ error: "Choose an enabled default egg that is not owner-only." })
     return
   }
   const pool = getPool()
 
   // Server-side validation of nodes & eggs against Pterodactyl cache!
-  const [nodesChk, eggsChk, allPlans] = await Promise.all([
-    pool.query(`SELECT "id" FROM "pterodactyl_nodes_cache" WHERE "id" = ANY($1::int[])`, [d.nodeIds]),
+  const [nodesChk, eggsChk, allPlans, locations] = await Promise.all([
+    pool.query(`SELECT "id" FROM "pterodactyl_nodes_cache" WHERE NOT maintenance_mode AND "id" = ANY($1::int[])`, [d.nodeIds]),
     pool.query(`SELECT "id","nest_id","name","docker_image" FROM "pterodactyl_eggs_cache" WHERE "id" = ANY($1::int[])`, [d.eggConfigs.map((e) => e.eggId)]),
     buildAllPlans(),
+    pool.query(`SELECT slug,eligible_node_ids FROM billing_locations WHERE enabled AND NOT maintenance_mode`),
   ])
+  const problem = mappingProblem(d, locations.rows)
+  if (problem || d.planIds.some(id => !allPlans.some(p => p.id === id))) {
+    res.status(400).json({ error: problem ?? "A selected plan no longer exists. Refresh the catalog." })
+    return
+  }
   if (nodesChk.rows.length !== new Set(d.nodeIds).size) {
     res.status(400).json({ error: "One or more selected nodes do not exist in Pterodactyl cache." })
     return
@@ -416,7 +423,7 @@ adminMappingsRouter.post("/bulk-save", async (req, res) => {
         [
           mappingId,
           planId,
-          softwareKey,
+          prev?.software_key ?? softwareKey,
           defaultEggCfg.nestId,
           defaultEggCfg.eggId,
           defEggRow?.name ?? defaultEggCfg.name,

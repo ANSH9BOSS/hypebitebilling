@@ -13,7 +13,7 @@ import {
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
-import { MultiSelect, NestAndEggSelect, PlanSelect, type SelectorPlan } from "./selectors"
+import { MultiSelect, PlanSelect } from "./selectors"
 
 function inr(paise: unknown): string {
   const n = Number(paise)
@@ -161,118 +161,7 @@ export function AdminCouponsView({
   )
 }
 
-export function AdminMappingsView({
-  data,
-  reload,
-  onNotify,
-}: {
-  data: Record<string, unknown>
-  reload: () => Promise<void>
-  onNotify: (msg: string, isErr?: boolean) => void
-}) {
-  const items = (data.items as Array<Record<string, unknown>>) ?? []
-  const [planId, setPlanId] = React.useState("")
-  const [plan, setPlan] = React.useState<SelectorPlan | null>(null)
-  const [nestId, setNestId] = React.useState("")
-  const [eggId, setEggId] = React.useState("")
-  const [nodeIds, setNodeIds] = React.useState<string[]>([])
-  const [allNodes, setAllNodes] = React.useState<Array<Record<string, unknown>>>([])
-  const [softwareKey, setSoftwareKey] = React.useState("paper")
-  const [busy, setBusy] = React.useState(false)
 
-  React.useEffect(() => {
-    void apiJson<{ nodes: Array<Record<string, unknown>> }>("/api/admin/selectors/infrastructure").then((r) => {
-      if (r.ok) setAllNodes(r.data.nodes ?? [])
-    })
-  }, [])
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!planId || !nestId || !eggId || nodeIds.length === 0) {
-      onNotify("Select a plan, nest, egg, and at least one eligible node.", true)
-      return
-    }
-    setBusy(true)
-    const r = await apiJson("/api/owner/infrastructure/mappings", {
-      method: "PUT",
-      body: JSON.stringify({
-        planId,
-        softwareKey: softwareKey.trim() || "paper",
-        nestId: Number(nestId),
-        eggId: Number(eggId),
-        eligibleNodeIds: nodeIds.map(Number),
-        memoryMb: Math.round((plan?.ramGb ?? 2) * 1024),
-        cpuPercent: plan?.cpuPercent ?? 100,
-        diskMb: Math.round((plan?.storageGb ?? 10) * 1024),
-        backups: plan?.backups ?? 2,
-        databases: plan?.databases ?? 1,
-        extraPorts: plan?.extraPorts ?? 1,
-      }),
-    })
-    setBusy(false)
-    if (!r.ok) { onNotify(String((r.data as { error?: string })?.error ?? "Mapping save failed."), true); return }
-    onNotify(`Saved mapping for ${plan?.name ?? planId}.`)
-    await reload()
-  }
-
-  return (
-    <div className="space-y-5">
-      <form onSubmit={(e) => void save(e)} className="rounded-2xl border border-border bg-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Map Plan to Pterodactyl Nest / Egg / Nodes</h2>
-          <button type="button" onClick={async () => { const r = await apiJson("/api/owner/infrastructure/sync", { method: "POST", body: "{}" }); if (r.ok) { onNotify("Synced live infrastructure."); await reload() } }} className="inline-flex h-8 items-center gap-1 rounded-lg border border-border px-3 text-xs"><RefreshCw className="size-3.5" /> Sync Infra</button>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <PlanSelect value={planId} onChange={(id, p) => { setPlanId(id); setPlan(p) }} />
-          <label className="space-y-1 text-xs">
-            <span className="block text-[11px] font-medium text-muted-foreground">Software key</span>
-            <input value={softwareKey} onChange={(e) => setSoftwareKey(e.target.value)} placeholder="paper / purpur / node" className="h-9 w-full rounded-xl border border-input bg-background px-3 font-mono text-xs" />
-          </label>
-        </div>
-        <NestAndEggSelect nestId={nestId} eggId={eggId} onNestChange={setNestId} onEggChange={(id) => setEggId(id)} />
-        <MultiSelect
-          label="Eligible Pterodactyl Nodes"
-          placeholder="Select one or more nodes…"
-          values={nodeIds}
-          onChange={setNodeIds}
-          options={allNodes.map((n) => ({
-            value: String(n.id),
-            label: `${String(n.name)} (#${String(n.id)}) · ${Math.round(Number(n.free_memory_mb ?? 0) / 1024)}G free`,
-          }))}
-        />
-        <button type="submit" disabled={busy} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50">
-          <Save className="size-3.5" /> Save Mapping
-        </button>
-      </form>
-
-      <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
-        <h2 className="text-sm font-semibold text-foreground">Saved Plan Mappings ({items.length})</h2>
-        {items.length === 0 ? <p className="py-6 text-center text-xs text-muted-foreground">No mappings configured yet.</p> : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <th className="py-2 pr-3">Plan</th><th className="py-2 pr-3">Software</th><th className="py-2 pr-3">Nest / Egg</th><th className="py-2 pr-3">Nodes</th><th className="py-2 pr-3">RAM / Disk</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {items.map((m) => (
-                  <tr key={String(m.id)}>
-                    <td className="py-2.5 pr-3 font-mono font-medium">{String(m.plan_id)}</td>
-                    <td className="py-2.5 pr-3">{String(m.software_key)}</td>
-                    <td className="py-2.5 pr-3 font-mono">#{String(m.nest_id)} / #{String(m.egg_id)} ({String(m.egg_name || "")})</td>
-                    <td className="py-2.5 pr-3 font-mono">{Array.isArray(m.eligible_node_ids) ? m.eligible_node_ids.join(", ") : "—"}</td>
-                    <td className="py-2.5 pr-3 font-mono">{Math.round(Number(m.memory_mb ?? 0) / 1024)}G / {Math.round(Number(m.disk_mb ?? 0) / 1024)}G</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
 
 export function AdminServersView({
   data,

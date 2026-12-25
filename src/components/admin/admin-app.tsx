@@ -59,7 +59,6 @@ import {
   AdminCouponsView,
   AdminIntegrationsView,
   AdminInvoicesView,
-  AdminMappingsView,
   AdminPaymentsView,
   AdminProvisioningView,
   AdminServersView,

@@ -230,7 +230,7 @@ export function AdminDeploymentMappingsView({
 
   // Group plans for Step 1
   const groupedPlans = React.useMemo(() => {
-    const q = planSearch.trim().toLowerCase()
+    const q = planSearch.trim().toLowerCase().replace(/(\d)\s+gb/g, "$1gb")
     const filtered = !q
       ? plans
       : plans.filter((p) => `${p.name} ${p.groupLabel} ${p.category} ${p.tier ?? ""} ${p.ramGb}gb`.toLowerCase().includes(q))
@@ -263,6 +263,20 @@ export function AdminDeploymentMappingsView({
     }
     return out
   }, [selectedNestIds, nests, eggs, eggSearch])
+
+  const matches = groupedPlans.flatMap(([, group]) => group.map(p => p.id))
+  const toggleNest = (id: number) => {
+    if (!selectedNestIds.includes(id)) {
+      setSelectedNestIds([...selectedNestIds, id])
+      return
+    }
+    const kept = eggConfigs.filter(e => e.nestId !== id)
+    setSelectedNestIds(selectedNestIds.filter(n => n !== id))
+    setEggConfigs(kept)
+    if (!kept.some(e => e.eggId === defaultEggId))
+      setDefaultEggId(kept.find(e => e.enabled && !e.ownerOnly)?.eggId ?? 0)
+    setActiveEggDetail(null)
+  }
 
   const togglePlan = (id: string) =>
     setSelectedPlanIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -307,6 +321,12 @@ export function AdminDeploymentMappingsView({
     if (selectedNestIds.length === 0) w.push("Select at least one nest.")
     if (eggConfigs.length === 0) w.push("Select at least one software egg.")
     if (eggConfigs.length > 0 && !eggConfigs.some((e) => e.eggId === defaultEggId)) w.push("Pick a default egg from your selected eggs.")
+    if (selectedNodeIds.some(id => !nodes.find(n => n.id === id)?.linkedLocations.some(l => l.enabled && !l.maintenance && selectedLocationSlugs.includes(l.slug))))
+      w.push("Choose a matching active location for every node.")
+    if (selectedNestIds.some(id => !eggConfigs.some(e => e.nestId === id && e.enabled)))
+      w.push("Select an enabled egg for each nest.")
+    if (eggConfigs.some(e => e.eggId === defaultEggId && (e.ownerOnly || !e.enabled)))
+      w.push("The default egg must be enabled and available for automatic orders.")
     const allMaint = selectedNodeIds.length > 0 && selectedNodeIds.every((nid) => nodes.find((n) => n.id === nid)?.maintenance_mode)
     if (allMaint) w.push("Every selected node is currently in maintenance mode.")
     return w
@@ -317,6 +337,8 @@ export function AdminDeploymentMappingsView({
       onNotify(validationWarnings[0], true)
       return
     }
+    const affected = selectedPlanIds.filter(id => mappings.some(m => m.plan_id === id))
+    if (affected.length && !window.confirm(`Update existing deployment settings for ${affected.length} of ${selectedPlanIds.length} selected plans?`)) return
     setSaving(true)
     const r = await apiJson<{ count: number }>("/api/admin/mappings/bulk-save", {
       method: "POST",
@@ -358,6 +380,10 @@ export function AdminDeploymentMappingsView({
   }
 
   const editExisting = (m: MappingRow) => {
+    setPlanSearch("")
+    setNestSearch("")
+    setNodeSearch("")
+    setEggSearch("")
     setSelectedPlanIds([m.plan_id])
     setSelectedNodeIds(Array.isArray(m.eligible_node_ids) ? m.eligible_node_ids : [])
     setSelectedLocationSlugs(Array.isArray(m.eligible_location_slugs) ? m.eligible_location_slugs : [])
@@ -447,7 +473,7 @@ export function AdminDeploymentMappingsView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">1. Select Hosting Plans ({selectedPlanIds.length} selected)</h2>
               <div className="flex flex-wrap gap-2 text-[11px]">
-                <button type="button" onClick={() => setSelectedPlanIds(plans.map((p) => p.id))} className="rounded-lg border border-border px-2.5 py-1 hover:border-silver/45">Select all</button>
+                <button type="button" disabled={!matches.length} onClick={() => setSelectedPlanIds(prev => Array.from(new Set([...prev, ...matches])))} className="rounded-lg border border-border px-2.5 py-1 hover:border-silver/45">{planSearch.trim() ? "Select matches" : "Select all"} ({matches.length})</button>
                 <button type="button" onClick={() => setSelectedPlanIds([])} className="rounded-lg border border-border px-2.5 py-1 hover:border-silver/45">Clear</button>
               </div>
             </div>
@@ -466,12 +492,15 @@ export function AdminDeploymentMappingsView({
               </div>
             )}
 
+            <details className="space-y-2" open>
+              <summary className="cursor-pointer rounded-xl border border-border bg-surface-subtle px-3 py-2 text-xs font-medium">Browse plans ({matches.length})</summary>
             <div className="relative">
               <Search className="absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
-              <input value={planSearch} onChange={(e) => setPlanSearch(e.target.value)} placeholder="Search by plan name, RAM, category, or tier…" className="h-9 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs" />
+              <input aria-label="Search hosting plans" value={planSearch} onChange={(e) => setPlanSearch(e.target.value)} placeholder="Search by plan name, RAM, category, or tier…" className="h-9 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-xs" />
             </div>
 
             <div className="max-h-64 overflow-y-auto rounded-xl border border-border divide-y divide-border">
+              {!matches.length && <p className="p-4 text-xs text-muted-foreground">No matching plans. <button type="button" className="underline" onClick={() => setPlanSearch("")}>Clear search</button></p>}
               {groupedPlans.map(([group, list]) => {
                 const allSel = list.every((p) => selectedPlanIds.includes(p.id))
                 return (
@@ -507,6 +536,7 @@ export function AdminDeploymentMappingsView({
                 )
               })}
             </div>
+            </details>
           </section>
 
           {/* STEP 2 — NODE SELECTOR */}
@@ -586,7 +616,7 @@ export function AdminDeploymentMappingsView({
                   <button
                     key={n.id}
                     type="button"
-                    onClick={() => setSelectedNestIds((prev) => (prev.includes(n.id) ? prev.filter((x) => x !== n.id) : [...prev, n.id]))}
+                    onClick={() => toggleNest(n.id)}
                     className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${checked ? "border-silver bg-accent text-foreground" : "border-border bg-surface-subtle hover:border-silver/45"}`}
                   >
                     {n.name} <span className="ml-1 font-mono text-[10px] text-muted-foreground">({n.eggCount})</span>
