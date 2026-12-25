@@ -78,16 +78,22 @@ export function createApp() {
     })
   )
 
-  app.use(
+  app.use((req, res, next) => {
+    const isCheckoutHandoff =
+      req.path === "/api/payments/checkout/exchange" || req.path === "/api/payments/checkout/status"
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : ""
+    const mainSiteAllowed =
+      isCheckoutHandoff && (origin === "https://hypebite.host" || origin === "https://www.hypebite.host")
+
     cors({
-      origin: (origin, callback) => {
-        if (!origin) return callback(null, true)
-        if (config.corsAllowedOrigins.includes(origin)) return callback(null, true)
+      origin: (reqOrigin, callback) => {
+        if (!reqOrigin) return callback(null, true)
+        if (config.corsAllowedOrigins.includes(reqOrigin) || mainSiteAllowed) return callback(null, true)
         return callback(new Error("Origin not allowed by CORS"))
       },
-      credentials: true,
-    })
-  )
+      credentials: !mainSiteAllowed,
+    })(req, res, next)
+  })
 
   // Block sensitive paths from ever being served as static files or falling through to SPA
   app.use((req, res, next) => {

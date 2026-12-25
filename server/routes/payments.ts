@@ -862,7 +862,7 @@ export async function cashfreeWebhookHandler(req: Request, res: Response): Promi
 // CROSS-DOMAIN CHECKOUT HANDOFF (billing.hypebite.host -> approved main site hypebite.host/pay)
 // ==================================================
 
-const MAIN_CHECKOUT_ORIGIN = "https://hypebite.host"
+const MAIN_CHECKOUT_ORIGIN = "https://www.hypebite.host"
 const HANDOFF_TTL_MS = 5 * 60 * 1000 // 5 minutes, single-use
 const STATUS_TOKEN_TTL_MS = 2 * 60 * 60 * 1000 // 2 hours
 
