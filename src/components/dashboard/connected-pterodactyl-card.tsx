@@ -3,11 +3,14 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   RefreshCw,
   Server,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
@@ -63,10 +66,65 @@ export function ConnectedPterodactylCard({ onSynced }: { onSynced?: () => void }
   const [notice, setNotice] = React.useState<{ text: string; err?: boolean } | null>(null)
   const [showLink, setShowLink] = React.useState(false)
   const [showImport, setShowImport] = React.useState(false)
+  const [showPasswordForm, setShowPasswordForm] = React.useState(false)
+  const [panelPassword, setPanelPassword] = React.useState("")
+  const [panelPasswordConfirm, setPanelPasswordConfirm] = React.useState("")
+  const [showPasswordText, setShowPasswordText] = React.useState(false)
   const [linkCode, setLinkCode] = React.useState("")
   const [importIdent, setImportIdent] = React.useState("")
   const [importNotes, setImportNotes] = React.useState("")
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
+
+  const generateStrongPassword = () => {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%"
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    const generated = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("")
+    setPanelPassword(generated)
+    setPanelPasswordConfirm(generated)
+    setShowPasswordText(true)
+    setNotice(null)
+  }
+
+  const handleSetPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (panelPassword.length < 8) {
+      setNotice({ text: "Panel password must be at least 8 characters.", err: true })
+      return
+    }
+    if (!/[A-Za-z]/.test(panelPassword) || !/[0-9]/.test(panelPassword)) {
+      setNotice({ text: "Include at least one letter and one number.", err: true })
+      return
+    }
+    if (panelPassword !== panelPasswordConfirm) {
+      setNotice({ text: "Passwords do not match.", err: true })
+      return
+    }
+    setBusy("password")
+    setNotice(null)
+    const r = await apiJson<{ ok: boolean; username?: string; email?: string; error?: string }>(
+      "/api/pterodactyl/password",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          password: panelPassword,
+          confirmPassword: panelPasswordConfirm,
+        }),
+      }
+    )
+    setBusy(null)
+    if (!r.ok) {
+      setNotice({ text: r.data?.error || "Could not update panel password.", err: true })
+      return
+    }
+    setPanelPassword("")
+    setPanelPasswordConfirm("")
+    setShowPasswordText(false)
+    setShowPasswordForm(false)
+    setNotice({
+      text: `Panel password updated! Sign in at ${data?.panelUrl.replace(/^https?:\/\//, "")} with ${r.data.email || data?.account?.pterodactyl_email} and your new password.`,
+    })
+  }
 
   const copyValue = (key: string, value: string) => {
     void navigator.clipboard?.writeText(value).then(() => {
@@ -221,15 +279,18 @@ export function ConnectedPterodactylCard({ onSynced }: { onSynced?: () => void }
                 <RefreshCw className={`size-3.5 ${busy === "sync" ? "animate-spin" : ""}`} aria-hidden="true" />
                 Synchronize Now
               </button>
-              <a
-                href={data.resetPasswordUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium text-foreground"
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPasswordForm((v) => !v)
+                  setShowImport(false)
+                  setNotice(null)
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium text-foreground hover:border-silver/45"
               >
                 <KeyRound className="size-3.5" aria-hidden="true" />
-                Reset Panel Password
-              </a>
+                Set / Reset Panel Password
+              </button>
             </>
           ) : (
             <button
@@ -300,14 +361,17 @@ export function ConnectedPterodactylCard({ onSynced }: { onSynced?: () => void }
               <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Password</p>
               <p className="mt-0.5 truncate text-[11px] text-muted-foreground">Encrypted · not stored</p>
             </div>
-            <a
-              href={data.resetPasswordUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => {
+                setShowPasswordForm((v) => !v)
+                setShowImport(false)
+                setNotice(null)
+              }}
               className="shrink-0 rounded-md border border-border bg-surface-subtle px-2 py-1 text-[10px] font-semibold text-foreground hover:border-silver/45"
             >
               Set / Reset
-            </a>
+            </button>
           </div>
         </div>
       )}
@@ -349,6 +413,99 @@ export function ConnectedPterodactylCard({ onSynced }: { onSynced?: () => void }
             >
               {busy === "claim" ? "Verifying…" : "Verify & Link"}
             </button>
+          </div>
+        </form>
+      )}
+
+      {showPasswordForm && data.linked && data.account && (
+        <form onSubmit={handleSetPassword} className="rounded-xl border border-border bg-background p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-foreground">Set your Pterodactyl Panel Password</h3>
+              <p className="mt-0.5 text-muted-foreground">
+                Updates <strong className="font-mono text-foreground">{data.account.pterodactyl_email}</strong> directly on the panel — no reset email required. We never store your plaintext password.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={generateStrongPassword}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:border-silver/45"
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              Generate password
+            </button>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="relative">
+              <input
+                type={showPasswordText ? "text" : "password"}
+                value={panelPassword}
+                onChange={(e) => setPanelPassword(e.target.value)}
+                placeholder="New password (min 8 chars, letter + number)"
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={128}
+                required
+                className="h-9 w-full rounded-xl border border-input bg-card pl-3 pr-16 font-mono text-xs text-foreground"
+              />
+              <div className="absolute right-1.5 top-1.5 flex items-center gap-0.5">
+                {panelPassword && (
+                  <button
+                    type="button"
+                    onClick={() => copyValue("newpass", panelPassword)}
+                    aria-label="Copy new password"
+                    className="rounded-md p-1 text-muted-foreground hover:text-foreground"
+                  >
+                    {copiedKey === "newpass" ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordText((v) => !v)}
+                  aria-label={showPasswordText ? "Hide password" : "Show password"}
+                  className="rounded-md p-1 text-muted-foreground hover:text-foreground"
+                >
+                  {showPasswordText ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                </button>
+              </div>
+            </div>
+            <input
+              type={showPasswordText ? "text" : "password"}
+              value={panelPasswordConfirm}
+              onChange={(e) => setPanelPasswordConfirm(e.target.value)}
+              placeholder="Confirm new password"
+              autoComplete="new-password"
+              minLength={8}
+              maxLength={128}
+              required
+              className="h-9 w-full rounded-xl border border-input bg-card px-3 font-mono text-xs text-foreground"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              Copy your password before saving if you generated one.
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPasswordForm(false)
+                  setPanelPassword("")
+                  setPanelPasswordConfirm("")
+                  setShowPasswordText(false)
+                }}
+                className="h-8 rounded-lg border border-border px-3 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy === "password"}
+                className="h-8 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+              >
+                {busy === "password" ? "Saving…" : "Save Panel Password"}
+              </button>
+            </div>
           </div>
         </form>
       )}

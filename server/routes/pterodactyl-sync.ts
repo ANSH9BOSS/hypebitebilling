@@ -3,6 +3,7 @@ import { z } from "zod"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { callPteroBridge, isBridgeConfigured, type BridgeServerEnriched, type BridgeUserSummary } from "../lib/ptero-bridge.ts"
+import { isOwnerRole } from "../lib/roles.ts"
 import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
 import { enqueueServerDeliveryNotifications } from "../lib/server-delivery.ts"
 import { requireAuth, requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
@@ -439,6 +440,90 @@ pterodactylCustomerRouter.get("/account", requireAuth, async (req, res) => {
     bridgeOnline: isBridgeConfigured(),
   })
 })
+
+// POST /api/pterodactyl/password — Set/reset the authenticated customer's own linked Pterodactyl panel password directly
+pterodactylCustomerRouter.post(
+  "/password",
+  requireAuth,
+  requireOnboardingComplete,
+  pgRateLimit({ name: "ptero_set_password", windowSeconds: 60, max: 10 }),
+  async (req, res) => {
+    const parsed = z
+      .object({
+        password: z.string().min(8, "Password must be at least 8 characters.").max(128, "Password must be 128 characters or fewer."),
+        confirmPassword: z.string().min(8).max(128),
+      })
+      .strict()
+      .safeParse(req.body ?? {})
+
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid password." })
+      return
+    }
+    if (parsed.data.password !== parsed.data.confirmPassword) {
+      res.status(400).json({ error: "Passwords do not match." })
+      return
+    }
+    if (!/[A-Za-z]/.test(parsed.data.password) || !/[0-9]/.test(parsed.data.password)) {
+      res.status(400).json({ error: "Use at least one letter and one number." })
+      return
+    }
+
+    const ctx = req.authCtx!
+    const pool = getPool()
+    const { rows: acctRows } = await pool.query<{
+      id: string
+      pterodactyl_user_id: number
+      pterodactyl_username: string
+      pterodactyl_email: string
+    }>(
+      `SELECT "id","pterodactyl_user_id","pterodactyl_username","pterodactyl_email"
+       FROM "pterodactyl_accounts"
+       WHERE "user_id" = $1
+       LIMIT 1`,
+      [ctx.user.id]
+    )
+    const acct = acctRows[0]
+    if (!acct) {
+      res.status(404).json({ error: "No Pterodactyl account is linked yet.", code: "PANEL_NOT_LINKED" })
+      return
+    }
+
+    try {
+      const result = await callPteroBridge<{ ok: boolean; id: number; username: string; email: string }>(
+        "users.setPassword",
+        {
+          id: acct.pterodactyl_user_id,
+          email: acct.pterodactyl_email,
+          password: parsed.data.password,
+          allowRootAdmin: isOwnerRole(ctx.user.role),
+        }
+      )
+
+      await recordAuditLog({
+        userId: ctx.user.id,
+        eventType: "pterodactyl.password_updated",
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+        metadata: {
+          pterodactylUserId: acct.pterodactyl_user_id,
+          username: acct.pterodactyl_username,
+        },
+      })
+
+      res.json({
+        ok: true,
+        username: result.username,
+        email: result.email,
+        panelUrl: panelBase(),
+      })
+    } catch (err) {
+      res.status(502).json({
+        error: (err as Error).message || "Could not update panel password right now. Please try again.",
+      })
+    }
+  }
+)
 
 pterodactylCustomerRouter.post(
   "/sso",
