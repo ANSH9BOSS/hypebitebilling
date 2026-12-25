@@ -279,7 +279,7 @@ export function ServicesView({
           <Server className="mx-auto size-8 text-silver/80" aria-hidden="true" />
           <h2 className="mt-3 text-lg font-semibold text-foreground">No services yet</h2>
           <p className="mx-auto mt-1.5 max-w-md text-sm text-muted-foreground">
-            Services appear here once ordered and provisioned. Automated server provisioning activates in a later billing milestone.
+            Services appear here automatically once ordered and provisioned, or once you link an existing panel account above.
           </p>
           <RouteLink
             to="/minecraft"
