@@ -121,6 +121,7 @@ export interface QuoteRequest {
   selection: OrderSelection
   location: HostingLocation
   eggId?: number
+  couponCode?: string
   /** Client-observed total used to detect server price changes before invoice creation. */
   expectedTotalPaise?: number
 }
@@ -137,6 +138,9 @@ export interface QuoteResponse {
   taxesPaise?: number
   feesPaise?: number
   discountPaise?: number
+  couponCode?: string | null
+  couponApplyMode?: string | null
+  couponError?: string | null
   totalPaise: number
   currency: "INR"
   priceChanged?: boolean
@@ -207,6 +211,7 @@ export interface CreateInvoiceRequest {
   selection: OrderSelection
   location: HostingLocation
   eggId?: number
+  couponCode?: string
   confirmedTotalPaise: number
 }
 

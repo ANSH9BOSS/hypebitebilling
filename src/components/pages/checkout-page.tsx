@@ -10,6 +10,8 @@ import {
   Mail,
   RefreshCw,
   Search,
+  Tag,
+  X,
 } from "lucide-react"
 import { motion } from "motion/react"
 import * as React from "react"
@@ -117,6 +119,10 @@ export function CheckoutPage({
     () => order?.eggId ?? null
   )
   const [eggSearch, setEggSearch] = React.useState("")
+  const [couponInput, setCouponInput] = React.useState("")
+  const [appliedCoupon, setAppliedCoupon] = React.useState<string>("")
+  const [couponBusy, setCouponBusy] = React.useState(false)
+  const [couponError, setCouponError] = React.useState<string | null>(null)
   const [deployLoaded, setDeployLoaded] = React.useState(false)
   const [quote, setQuote] = React.useState<QuoteResponse | null>(null)
   const [quoteLoading, setQuoteLoading] = React.useState(false)
@@ -263,17 +269,66 @@ export function CheckoutPage({
         selection: order,
         location,
         ...(selectedEggId ? { eggId: selectedEggId } : {}),
+        ...(appliedCoupon ? { couponCode: appliedCoupon } : {}),
         expectedTotalPaise: order.unitPricePaise,
       })
       setQuote(next)
       setPriceConfirmed(!next.priceChanged)
+      if (appliedCoupon && next.couponError) {
+        setCouponError(next.couponError)
+        setAppliedCoupon("")
+      } else if (next.couponCode) {
+        setCouponError(null)
+      }
     } catch (err) {
       setQuote(null)
       setQuoteError(err instanceof Error ? err.message : "Could not load quote.")
     } finally {
       setQuoteLoading(false)
     }
-  }, [order, location, selectedEggId])
+  }, [order, location, selectedEggId, appliedCoupon])
+
+  const handleApplyCoupon = async () => {
+    const clean = couponInput.trim().toUpperCase()
+    if (!order) return
+    if (!clean) {
+      setCouponError("Enter a coupon code.")
+      return
+    }
+    setCouponBusy(true)
+    setCouponError(null)
+    try {
+      const next = await storefrontApi.getQuote({
+        selection: order,
+        location,
+        ...(selectedEggId ? { eggId: selectedEggId } : {}),
+        couponCode: clean,
+        expectedTotalPaise: order.unitPricePaise,
+      })
+      if (next.couponError) {
+        setCouponError(next.couponError)
+        return
+      }
+      if (!next.couponCode) {
+        setCouponError("Coupon code is not valid.")
+        return
+      }
+      setAppliedCoupon(next.couponCode)
+      setCouponInput(next.couponCode)
+      setQuote(next)
+      setPriceConfirmed(true)
+    } catch (err) {
+      setCouponError(err instanceof Error ? err.message : "Could not validate coupon.")
+    } finally {
+      setCouponBusy(false)
+    }
+  }
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon("")
+    setCouponInput("")
+    setCouponError(null)
+  }
 
   React.useEffect(() => {
     if (order && !receipt) {
@@ -307,6 +362,7 @@ export function CheckoutPage({
         selection: order,
         location,
         ...(selectedEggId ? { eggId: selectedEggId } : {}),
+        ...(appliedCoupon ? { couponCode: appliedCoupon } : {}),
         confirmedTotalPaise: quote.totalPaise,
       })
       setReceipt(res.invoice)
@@ -822,6 +878,63 @@ export function CheckoutPage({
                   </div>
                 )}
 
+                <div className="rounded-xl border border-border bg-surface-subtle p-3.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-medium text-foreground">
+                    <Tag className="size-3.5 text-silver" aria-hidden="true" />
+                    <span>Coupon code</span>
+                  </div>
+                  {appliedCoupon && quote.couponCode ? (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2">
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold text-success">{quote.couponCode}</span>
+                        <span className="ml-2 text-muted-foreground">
+                          −{formatINR(quote.discountPaise ?? 0)} applied
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRemoveCoupon}
+                        aria-label="Remove coupon"
+                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <form
+                      className="mt-2.5 flex gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void handleApplyCoupon()
+                      }}
+                    >
+                      <input
+                        type="text"
+                        value={couponInput}
+                        onChange={(e) => {
+                          setCouponInput(e.target.value.toUpperCase())
+                          if (couponError) setCouponError(null)
+                        }}
+                        placeholder="Enter promo code"
+                        aria-label="Coupon code"
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-background px-3 font-mono text-xs uppercase text-foreground placeholder:font-sans placeholder:normal-case placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-ring"
+                      />
+                      <button
+                        type="submit"
+                        disabled={couponBusy || !couponInput.trim()}
+                        className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-silver/35 bg-background px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                      >
+                        {couponBusy ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : "Apply"}
+                      </button>
+                    </form>
+                  )}
+                  {couponError && (
+                    <p role="alert" className="mt-2 text-[11px] text-destructive">
+                      {couponError}
+                    </p>
+                  )}
+                </div>
+
                 <dl className="space-y-2.5 border-t border-border pt-4 text-sm">
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-muted-foreground">Subtotal ({quote.quantityLabel})</dt>
@@ -829,6 +942,16 @@ export function CheckoutPage({
                       {formatINR(quote.subtotalPaise)}
                     </dd>
                   </div>
+                  {(quote.discountPaise ?? 0) > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-success">
+                        Discount{quote.couponCode ? ` (${quote.couponCode})` : ""}
+                      </dt>
+                      <dd className="font-mono font-medium text-success tabular-nums">
+                        −{formatINR(quote.discountPaise ?? 0)}
+                      </dd>
+                    </div>
+                  )}
                   {quote.feesPaise !== undefined && (
                     <div className="flex items-center justify-between gap-2">
                       <dt className="text-muted-foreground">Adjustment / fee</dt>

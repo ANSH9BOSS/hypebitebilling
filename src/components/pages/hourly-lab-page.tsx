@@ -165,7 +165,7 @@ export function HourlyLabPage({ onSelectOrder }: HourlyLabPageProps) {
   const missingSteps: string[] = []
   if (!tier) missingSteps.push("tier")
   if (!selectedLocation) missingSteps.push("location")
-  if (requiresEgg && !selectedEgg) missingSteps.push("server software")
+  if ((!tier || requiresEgg) && !selectedEgg) missingSteps.push("server software")
 
   const handleCheckout = () => {
     if (!tier || !selectedLocation) return
@@ -605,8 +605,8 @@ export function HourlyLabPage({ onSelectOrder }: HourlyLabPageProps) {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted-foreground">Software</dt>
-                <dd className={`truncate max-w-[160px] ${selectedEgg ? "text-foreground" : requiresEgg ? "text-warning" : "text-muted-foreground"}`}>
-                  {selectedEgg ? selectedEgg.name : requiresEgg ? "Required" : "Default"}
+                <dd className={`truncate max-w-[160px] ${selectedEgg ? "text-foreground" : !tier || requiresEgg ? "text-warning" : "text-muted-foreground"}`}>
+                  {selectedEgg ? selectedEgg.name : !tier || requiresEgg ? "Required" : "Default"}
                 </dd>
               </div>
               {tier && (

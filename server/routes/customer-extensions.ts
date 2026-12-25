@@ -1,5 +1,6 @@
 import { Router } from "express"
 import { z } from "zod"
+import { getSessionFromRequest } from "../auth.ts"
 import { computeAuthoritativeQuote, getOfficialCatalogBundle } from "../catalog/authoritative.ts"
 import { config } from "../config.ts"
 import { getPool } from "../db/pool.ts"
@@ -88,9 +89,10 @@ customerExtRouter.post("/coupons/validate", couponValidateLimiter, async (req, r
     return
   }
 
+  const sessionCtx = await getSessionFromRequest(req)
   const check = await validateCouponForOrder({
     code: parsed.data.code,
-    userId: req.authCtx?.user.id ?? null,
+    userId: sessionCtx?.user.id ?? null,
     productKind: live.productKind,
     cycle: parsed.data.cycle ?? null,
     subtotalPaise: live.quote.subtotalPaise,

@@ -6,8 +6,10 @@ import {
   getOfficialCatalogBundle,
   QuoteValidationError,
 } from "../catalog/authoritative.ts"
+import { getSessionFromRequest } from "../auth.ts"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { reserveCouponAtomically, validateCouponForOrder } from "../lib/coupons.ts"
 import { isStaffRole } from "../lib/roles.ts"
 import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
 import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
@@ -134,6 +136,7 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
     selection: z.unknown(),
     location: z.string(),
     eggId: z.number().int().positive().optional(),
+    couponCode: z.string().trim().max(40).optional(),
     expectedTotalPaise: z.number().finite().optional(),
   })
   const parsed = schema.safeParse(req.body)
@@ -148,8 +151,52 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
       parsed.data.location,
       parsed.data.expectedTotalPaise
     )
-    const sel = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string; ramGb?: number; eggId?: number }
+    const sel = computed.canonicalSelection as {
+      kind?: string
+      planId?: string
+      tier?: string
+      ramGb?: number
+      eggId?: number
+      cycle?: string
+    }
     const requestedEggId = parsed.data.eggId ?? sel.eggId ?? null
+    const sessionCtx = await getSessionFromRequest(req)
+
+    let appliedCouponCode: string | null = null
+    let appliedCouponMode: string | null = null
+    let couponError: string | null = null
+    let discountPaise = 0
+
+    const rawCoupon = parsed.data.couponCode?.trim()
+    if (rawCoupon) {
+      const check = await validateCouponForOrder({
+        code: rawCoupon,
+        userId: sessionCtx?.user.id ?? null,
+        productKind: sel.kind ?? computed.productKind,
+        cycle: sel.cycle ?? null,
+        subtotalPaise: computed.quote.subtotalPaise,
+      })
+      if (check.ok) {
+        appliedCouponCode = check.coupon.code
+        appliedCouponMode = check.coupon.apply_mode
+        discountPaise = check.discountPaise
+      } else {
+        couponError = check.error
+      }
+    }
+
+    const totalPaise = Math.max(0, computed.quote.subtotalPaise - discountPaise)
+    const quoteWithCoupon = {
+      ...computed.quote,
+      discountPaise,
+      totalPaise,
+      couponCode: appliedCouponCode,
+      couponApplyMode: appliedCouponMode,
+      couponError,
+      // Don't treat a valid coupon discount as an unexpected server price increase/change
+      ...(appliedCouponCode ? { priceChanged: false } : {}),
+    }
+
     const locCheck = await checkLocationAvailabilityForOrder(getPool(), {
       location: computed.quote.location,
       productKind: sel.kind ?? computed.productKind,
@@ -184,7 +231,7 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
 
     if (!locCheck.allowed) {
       res.json({
-        ...computed.quote,
+        ...quoteWithCoupon,
         selection: enrichedSelection,
         unavailable: true,
         unavailableReason: locCheck.reason,
@@ -194,7 +241,7 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
     }
     if (!deployCheck.ok) {
       res.json({
-        ...computed.quote,
+        ...quoteWithCoupon,
         selection: enrichedSelection,
         unavailable: deployCheck.code === "LOCATION_UNAVAILABLE",
         unavailableReason: deployCheck.code === "LOCATION_UNAVAILABLE" ? deployCheck.error : undefined,
@@ -203,7 +250,7 @@ storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
       return
     }
     res.json({
-      ...computed.quote,
+      ...quoteWithCoupon,
       selection: enrichedSelection,
       availableLocations: availableLocs,
     })
@@ -228,6 +275,7 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
     selection: z.unknown(),
     location: z.string(),
     eggId: z.number().int().positive().optional(),
+    couponCode: z.string().trim().max(40).optional(),
     confirmedTotalPaise: z.number().int().nonnegative(),
   })
   const parsed = schema.safeParse(req.body)
@@ -274,7 +322,8 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
     throw err
   }
 
-  if (computed.quote.priceChanged) {
+  const requestedCouponCode = parsed.data.couponCode?.trim() || ""
+  if (!requestedCouponCode && computed.quote.priceChanged) {
     res.status(409).json({
       error: "The plan price has changed since your quote loaded. Review the updated total before continuing.",
       code: "PRICE_CHANGED",
@@ -377,6 +426,44 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
         return
       }
 
+      let finalDiscountPaise = 0
+      let appliedCouponId: string | null = null
+      let appliedCouponCode: string | null = null
+      let lineItemsToSave = [...finalLineItems]
+
+      if (requestedCouponCode) {
+        const couponCheck = await validateCouponForOrder({
+          code: requestedCouponCode,
+          userId: ctx.user.id,
+          productKind: selForLoc.kind ?? computed.productKind,
+          cycle: (selForLoc as { cycle?: string }).cycle ?? null,
+          subtotalPaise: computed.quote.subtotalPaise,
+          client,
+        })
+        if (!couponCheck.ok) {
+          throw new QuoteValidationError(couponCheck.error, couponCheck.code, 400)
+        }
+        finalDiscountPaise = couponCheck.discountPaise
+        appliedCouponId = couponCheck.coupon.id
+        appliedCouponCode = couponCheck.coupon.code
+        lineItemsToSave.push({
+          description: `Coupon discount (${appliedCouponCode})`,
+          detail: couponCheck.coupon.apply_mode === "recurring" ? "Recurring discount" : "First invoice discount",
+          quantity: 1,
+          unitPaise: -finalDiscountPaise,
+          amountPaise: -finalDiscountPaise,
+        })
+      }
+
+      const finalAmountDuePaise = Math.max(0, computed.quote.subtotalPaise - finalDiscountPaise)
+      if (requestedCouponCode && parsed.data.confirmedTotalPaise !== finalAmountDuePaise) {
+        throw new QuoteValidationError(
+          "The order total changed after applying the coupon. Refresh your quote and confirm the updated total.",
+          "PRICE_CHANGED",
+          409
+        )
+      }
+
       const seqRes = await client.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
       const invoiceNumber = `HB-${seqRes.rows[0].num}`
 
@@ -387,14 +474,14 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
            "product_kind", "plan_id", "plan_name",
            "selection_json", "line_items_json",
            "subtotal_paise", "taxes_paise", "fees_paise", "discount_paise", "amount_due_paise",
-           "customer_email", "customer_name", "billing_snapshot_json", "due_at"
+           "coupon_code", "customer_email", "customer_name", "billing_snapshot_json", "due_at"
          ) VALUES (
            $1,$2,$3,$4,
            'awaiting_payment','Awaiting payment','INR',$5,
            $6,$7,$8,
            $9::jsonb,$10::jsonb,
-           $11,0,0,0,$12,
-           $13,$14,$15::jsonb,$16
+           $11,0,0,$12,$13,
+           $14,$15,$16,$17::jsonb,$18
          ) RETURNING *`,
         [
           invoiceId,
@@ -406,9 +493,11 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
           computed.planId,
           computed.planName,
           JSON.stringify(finalSelection),
-          JSON.stringify(finalLineItems),
+          JSON.stringify(lineItemsToSave),
           computed.quote.subtotalPaise,
-          computed.quote.totalPaise,
+          finalDiscountPaise,
+          finalAmountDuePaise,
+          appliedCouponCode,
           ctx.user.email,
           ctx.user.name,
           JSON.stringify(profileSnapshot),
@@ -416,6 +505,19 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
         ]
       )
       createdRow = insertRes.rows[0]
+
+      if (appliedCouponId && finalDiscountPaise > 0) {
+        const redemptionId = await reserveCouponAtomically(client, {
+          couponId: appliedCouponId,
+          userId: ctx.user.id,
+          invoiceId: createdRow.id,
+          discountPaise: finalDiscountPaise,
+        })
+        await client.query(
+          `UPDATE "invoices" SET "coupon_redemption_id" = $2 WHERE "id" = $1`,
+          [createdRow.id, redemptionId]
+        )
+      }
 
       const notificationPayload = {
         invoiceId: createdRow.id,
@@ -461,6 +563,10 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
       }
     })
   } catch (err) {
+    if (err instanceof QuoteValidationError) {
+      res.status(err.status).json({ error: err.message, code: err.code })
+      return
+    }
     const pgErr = err as { code?: string }
     if (pgErr?.code === "23505") {
       const retry = await getPool().query<InvoiceRow>(
