@@ -3,7 +3,6 @@ import * as React from "react"
 import { storefrontApi, type AuthUser, type InvoiceRecord } from "../../api"
 import { formatINR } from "../../catalog/pricing"
 import { apiJson } from "../../lib/auth-client"
-import { openCashfreeCheckout } from "../../lib/cashfree-client"
 import { RouteLink } from "../../router"
 import { DiscordIcon } from "../brand"
 import { DashboardShell } from "../dashboard/dashboard-shell"
@@ -115,19 +114,28 @@ export function InvoicesPage({
     setPayBanner(null)
     try {
       const res = await apiJson<{
-        orderId?: string
-        paymentSessionId?: string
-        environment?: "sandbox" | "production"
+        checkoutUrl?: string
+        zeroTotalPaid?: boolean
         error?: string
-      }>(`/api/invoices/${encodeURIComponent(targetInvoiceId)}/payments/cashfree`, { method: "POST" })
-      if (!res.ok || !res.data.paymentSessionId || !res.data.environment) {
+      }>("/api/payments/checkout/create", {
+        method: "POST",
+        body: JSON.stringify({ invoiceId: targetInvoiceId }),
+      })
+      if (!res.ok) {
         setPayBanner({ tone: "error", text: res.data?.error ?? "Could not start Cashfree checkout." })
         return
       }
-      await openCashfreeCheckout({
-        paymentSessionId: res.data.paymentSessionId,
-        environment: res.data.environment,
-      })
+      if (res.data.zeroTotalPaid) {
+        const latest = await storefrontApi.getInvoice(targetInvoiceId)
+        if (latest) setFetchedInvoice(latest)
+        setPayBanner({ tone: "success", text: "Your ₹0 order requires no payment and is confirmed." })
+        return
+      }
+      if (res.data.checkoutUrl) {
+        window.location.href = res.data.checkoutUrl
+        return
+      }
+      setPayBanner({ tone: "error", text: "Checkout URL unavailable. Please try again." })
     } catch (err) {
       setPayBanner({ tone: "error", text: (err as Error).message || "Could not open Cashfree checkout." })
     } finally {

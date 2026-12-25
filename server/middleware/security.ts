@@ -68,6 +68,30 @@ export function csrfOriginGuard(req: Request, res: Response, next: NextFunction)
   if (!MUTATION_METHODS.has(req.method)) return next()
   // Provider webhooks are server-to-server and strictly authenticated via HMAC signatures.
   if (req.path === "/webhooks/cashfree") return next()
+  // Stateless handoff exchange/status endpoints are authenticated by single-use crypto token / orderId (no cookies).
+  if (req.path === "/payments/checkout/exchange" || req.path === "/payments/checkout/status") {
+    const allowedMainOrigins = new Set([
+      ...config.corsAllowedOrigins,
+      "https://hypebite.host",
+      "https://www.hypebite.host",
+    ])
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : ""
+    if (originHeader) {
+      try {
+        const parsed = new URL(originHeader).origin
+        if (!allowedMainOrigins.has(parsed)) {
+          res.status(403).json({ error: "Origin not allowed.", code: "CSRF_FORBIDDEN" })
+          return
+        }
+      } catch {
+        res.status(403).json({ error: "Invalid request origin.", code: "CSRF_FORBIDDEN" })
+        return
+      }
+    }
+    res.setHeader("Cache-Control", "no-store, private, max-age=0")
+    res.setHeader("Referrer-Policy", "no-referrer")
+    return next()
+  }
 
   const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : ""
   const refererHeader = typeof req.headers.referer === "string" ? req.headers.referer.trim() : ""

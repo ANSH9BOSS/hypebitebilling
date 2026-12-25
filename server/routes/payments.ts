@@ -1,5 +1,6 @@
 import crypto from "node:crypto"
 import { Router, type Request, type Response } from "express"
+import { z } from "zod"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { addBillingCycle } from "../jobs/renewal-scheduler.ts"
@@ -11,7 +12,7 @@ import {
   isCashfreeActive,
   verifyCashfreeWebhookSignature,
 } from "../lib/cashfree.ts"
-import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
+import { generateId, getClientIp, getUserAgent, recordAuditLog, sha256Hex } from "../lib/security.ts"
 import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
 import { pgRateLimit } from "../middleware/security.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
@@ -208,6 +209,18 @@ export async function applyVerifiedCashfreePayment(input: {
       await client.query(
         `UPDATE "payment_orders" SET "status" = 'paid', "updated_at" = now() WHERE "id" = $1`,
         [order.id]
+      )
+      await client.query(
+        `INSERT INTO "in_app_notifications" ("id","user_id","category","title","body","href")
+         VALUES ($1,$2,'billing',$3,$4,$5)
+         ON CONFLICT DO NOTHING`,
+        [
+          `ian_paid_${inv.id}`,
+          inv.user_id,
+          `Payment received — ${inv.invoice_number}`,
+          `Your invoice ${inv.invoice_number} is now paid. Check Services for server status.`,
+          `/invoices/${encodeURIComponent(inv.id)}`,
+        ]
       )
 
       const { rows: dpRows } = await client.query<{ discord_user_id: string }>(
@@ -844,3 +857,427 @@ export async function cashfreeWebhookHandler(req: Request, res: Response): Promi
     res.status(500).json({ error: "Webhook processing failed." })
   }
 }
+
+// ==================================================
+// CROSS-DOMAIN CHECKOUT HANDOFF (billing.hypebite.host -> approved main site hypebite.host/pay)
+// ==================================================
+
+const MAIN_CHECKOUT_ORIGIN = "https://hypebite.host"
+const HANDOFF_TTL_MS = 5 * 60 * 1000 // 5 minutes, single-use
+const STATUS_TOKEN_TTL_MS = 2 * 60 * 60 * 1000 // 2 hours
+
+const handoffCreateLimiter = pgRateLimit({ name: "cf_handoff_create", windowSeconds: 60, max: 15 })
+const handoffExchangeLimiter = pgRateLimit({ name: "cf_handoff_exchange", windowSeconds: 60, max: 20 })
+const handoffStatusLimiter = pgRateLimit({ name: "cf_handoff_status", windowSeconds: 60, max: 40 })
+
+function signStatusToken(orderId: string, invoiceId: string, expMs: number): string {
+  const payload = `${orderId}.${invoiceId}.${expMs}`
+  const sig = crypto
+    .createHmac("sha256", `${config.authSecret}:cf-status-token`)
+    .update(payload)
+    .digest("base64url")
+  return `${expMs}.${sig}`
+}
+
+function verifyStatusToken(orderId: string, invoiceId: string, token: string | undefined): boolean {
+  if (!token || !token.includes(".")) return false
+  const [expRaw, sig] = token.split(".", 2)
+  const expMs = Number(expRaw)
+  if (!Number.isFinite(expMs) || expMs <= Date.now() || !sig) return false
+  const expected = signStatusToken(orderId, invoiceId, expMs).split(".", 2)[1]
+  const a = Buffer.from(sig)
+  const b = Buffer.from(expected)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+function formatBillingDuration(selection: Record<string, unknown> | null): string {
+  if (!selection) return "One-time"
+  if (selection.kind === "hourly-lab" && selection.hours) {
+    const h = Number(selection.hours)
+    return `${h} ${h === 1 ? "hour" : "hours"} (Hourly Lab)`
+  }
+  const cycle = typeof selection.cycle === "string" ? selection.cycle.toLowerCase() : ""
+  if (cycle === "weekly") return "Weekly"
+  if (cycle === "monthly") return "Monthly"
+  if (cycle === "yearly") return "Yearly"
+  return cycle ? cycle.charAt(0).toUpperCase() + cycle.slice(1) : "Monthly"
+}
+
+function extractSafeSpecs(selection: Record<string, unknown> | null, location: string): string[] {
+  const specs: string[] = []
+  if (selection) {
+    if (selection.ramGb) specs.push(`${Number(selection.ramGb)} GB RAM`)
+    if (selection.cpuPercent) specs.push(`${Number(selection.cpuPercent)}% CPU`)
+    if (selection.storageGb) specs.push(`${Number(selection.storageGb)} GB NVMe`)
+    if (typeof selection.ramLabel === "string") specs.push(selection.ramLabel)
+    if (typeof selection.cpuLabel === "string") specs.push(selection.cpuLabel)
+    if (typeof selection.storageLabel === "string") specs.push(selection.storageLabel)
+    if (typeof selection.eggName === "string") specs.push(selection.eggName)
+  }
+  if (location) specs.push(location)
+  return specs
+}
+
+// POST /api/payments/checkout/create — authenticated on billing.hypebite.host
+// Creates or reuses a Cashfree order and issues a short-lived, single-use handoff token for https://hypebite.host/pay#<token>
+paymentsRouter.post(
+  "/payments/checkout/create",
+  handoffCreateLimiter,
+  requireOnboardingComplete,
+  async (req, res) => {
+    const parsed = z.object({ invoiceId: z.string().trim().min(1).max(120) }).strict().safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: "A valid invoiceId is required.", code: "INVALID_REQUEST" })
+      return
+    }
+    if (!isCashfreeActive()) {
+      res.status(503).json({ error: "Online payments are not active yet.", code: "PAYMENTS_DISABLED" })
+      return
+    }
+
+    const ctx = req.authCtx!
+    const pool = getPool()
+    const { rows: invRows } = await pool.query<InvoiceRow>(
+      `SELECT * FROM "invoices"
+       WHERE "user_id" = $1 AND ("id" = $2 OR upper("invoice_number") = upper($2))
+       LIMIT 1`,
+      [ctx.user.id, parsed.data.invoiceId]
+    )
+    const inv = invRows[0]
+    if (!inv) {
+      res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+      return
+    }
+    if (inv.status === "paid") {
+      res.status(409).json({ error: "This invoice is already paid.", code: "ALREADY_PAID" })
+      return
+    }
+    if (inv.status === "expired") {
+      res.status(409).json({ error: "This invoice has expired. Start a new checkout to continue.", code: "INVOICE_EXPIRED" })
+      return
+    }
+    if (inv.status !== "awaiting_payment") {
+      res.status(409).json({ error: "This invoice is not payable.", code: "INVOICE_NOT_PAYABLE" })
+      return
+    }
+
+    // ₹0 orders skip payment completely
+    if (inv.amount_due_paise <= 0) {
+      await withTransaction(async (client) => {
+        await client.query(
+          `UPDATE "invoices" SET "status" = 'paid', "status_label" = 'Paid (Free)', "paid_at" = now(), "updated_at" = now()
+           WHERE "id" = $1 AND "status" = 'awaiting_payment'`,
+          [inv.id]
+        )
+        await client.query(
+          `UPDATE "coupon_redemptions" SET "status" = 'consumed' WHERE "invoice_id" = $1 AND "status" = 'reserved'`,
+          [inv.id]
+        )
+        await client.query(
+          `INSERT INTO "payments" (
+             "id", "invoice_id", "user_id", "provider", "environment",
+             "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+             "flagged_for_review", "raw_summary_json", "paid_at"
+           ) VALUES ($1,$2,$3,'coupon',$4,$5,0,'INR','success','100% Coupon / Free',false,'{"zeroTotal":true}'::jsonb,now())
+           ON CONFLICT ("provider_payment_id") DO NOTHING`,
+          [generateId(), inv.id, inv.user_id, config.CASHFREE_ENV, `free-${inv.id}`]
+        )
+        if (config.PROVISIONING_ENABLED) {
+          await client.query(
+            `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","environment","external_id","plan_id","location","status")
+             VALUES ($1,$2,$3,'provision',$4,$5,$6,$7,'pending')
+             ON CONFLICT ("external_id") DO NOTHING`,
+            [generateId(), inv.id, inv.user_id, config.CASHFREE_ENV, `hb-inv-${inv.id}`, inv.plan_id ?? inv.plan_name, inv.location]
+          )
+        }
+      })
+      res.json({ zeroTotalPaid: true, invoiceId: inv.id, returnUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(inv.id)}` })
+      return
+    }
+
+    // Reuse valid active order for double-clicks / retries
+    const { rows: existingOrders } = await pool.query<PaymentOrderRow>(
+      `SELECT * FROM "payment_orders"
+       WHERE "invoice_id" = $1 AND "environment" = $2 AND "amount_paise" = $3
+         AND "status" = 'active' AND "payment_session_id" IS NOT NULL AND "expires_at" > now() + interval '2 minutes'
+       ORDER BY "created_at" DESC
+       LIMIT 1`,
+      [inv.id, config.CASHFREE_ENV, inv.amount_due_paise]
+    )
+
+    let paymentOrderId: string
+    let orderId: string
+    if (existingOrders[0]) {
+      paymentOrderId = existingOrders[0].id
+      orderId = existingOrders[0].order_id
+    } else {
+      const profile = await loadUserProfile(ctx.user.id, ctx.user.name)
+      orderId = `HB-${inv.invoice_number.replace(/[^A-Za-z0-9]/g, "")}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`
+      const idempotencyKey = `cf-${inv.id}-${Math.floor(Date.now() / 60_000)}`
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000)
+      // Return URL points to the Cashfree-approved main domain (https://hypebite.host/pay)
+      const returnUrl = `${MAIN_CHECKOUT_ORIGIN}/pay?order_id={order_id}`
+      const notifyUrl = `${config.canonicalAppUrl}/api/webhooks/cashfree`
+
+      let cfOrder
+      try {
+        cfOrder = await createCashfreeOrder({
+          orderId,
+          amountPaise: inv.amount_due_paise,
+          currency: "INR",
+          idempotencyKey,
+          customerId: ctx.user.id,
+          customerName: inv.customer_name || ctx.user.name,
+          customerEmail: inv.customer_email || ctx.user.email,
+          customerPhone: profile.phoneNumber,
+          returnUrl,
+          notifyUrl,
+          orderNote: `HypeBite ${inv.invoice_number}`,
+          orderExpiryIso: expiresAt.toISOString(),
+        })
+      } catch (err) {
+        console.error("[cashfree] handoff create order failed:", req.requestId, (err as Error).message)
+        res.status(502).json({ error: "Could not start Cashfree checkout right now. Please try again.", code: "PROVIDER_ERROR" })
+        return
+      }
+      if (!cfOrder.payment_session_id) {
+        res.status(502).json({ error: "Payment session unavailable.", code: "PROVIDER_ERROR" })
+        return
+      }
+      paymentOrderId = generateId()
+      orderId = cfOrder.order_id
+      await pool.query(
+        `INSERT INTO "payment_orders" (
+           "id", "invoice_id", "user_id", "provider", "environment", "order_id",
+           "cf_order_id", "payment_session_id", "amount_paise", "currency",
+           "status", "idempotency_key", "expires_at"
+         ) VALUES ($1,$2,$3,'cashfree',$4,$5,$6,$7,$8,'INR','active',$9,$10)`,
+        [
+          paymentOrderId,
+          inv.id,
+          ctx.user.id,
+          config.CASHFREE_ENV,
+          orderId,
+          cfOrder.cf_order_id != null ? String(cfOrder.cf_order_id) : null,
+          cfOrder.payment_session_id,
+          inv.amount_due_paise,
+          idempotencyKey,
+          expiresAt,
+        ]
+      )
+    }
+
+    // Issue single-use, 5-minute handoff token (only SHA-256 hash stored in PostgreSQL)
+    const rawToken = crypto.randomBytes(32).toString("base64url")
+    const tokenHash = sha256Hex(`checkout-handoff:${rawToken}`)
+    const ipHash = getClientIp(req) ? sha256Hex(`${config.authSecret}:ip:${getClientIp(req)}`).slice(0, 32) : null
+    await pool.query(
+      `INSERT INTO "checkout_handoff_tokens" ("id", "token_hash", "invoice_id", "user_id", "payment_order_id", "environment", "expires_at", "ip_hash")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [generateId(), tokenHash, inv.id, ctx.user.id, paymentOrderId, config.CASHFREE_ENV, new Date(Date.now() + HANDOFF_TTL_MS), ipHash]
+    )
+
+    await recordAuditLog({
+      userId: ctx.user.id,
+      eventType: "billing.checkout_handoff_created",
+      requestId: req.requestId,
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+      metadata: { invoiceId: inv.id, orderId, environment: config.CASHFREE_ENV },
+    })
+
+    // Deliver raw token strictly via URL fragment (#) so it is never sent in HTTP requests, access logs, or Referer headers.
+    res.setHeader("Cache-Control", "no-store, private, max-age=0")
+    res.setHeader("Referrer-Policy", "no-referrer")
+    res.status(201).json({
+      checkoutUrl: `${MAIN_CHECKOUT_ORIGIN}/pay#${rawToken}`,
+      orderId,
+      environment: config.CASHFREE_ENV,
+      expiresInSeconds: Math.round(HANDOFF_TTL_MS / 1000),
+    })
+  }
+)
+
+// POST /api/payments/checkout/exchange — single-use handoff token exchange (invoked via Vercel rewrite on hypebite.host)
+paymentsRouter.post("/payments/checkout/exchange", handoffExchangeLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private, max-age=0")
+  res.setHeader("Referrer-Policy", "no-referrer")
+  const parsed = z.object({ token: z.string().trim().min(32).max(128) }).strict().safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid checkout token.", code: "INVALID_TOKEN" })
+    return
+  }
+
+  const tokenHash = sha256Hex(`checkout-handoff:${parsed.data.token}`)
+  const pool = getPool()
+
+  // Atomically consume the single-use token (prevents replay & race conditions)
+  const { rows } = await pool.query<{
+    invoice_id: string
+    payment_order_id: string
+    invoice_number: string
+    invoice_status: string
+    product_kind: string
+    plan_name: string
+    location: string
+    selection_json: Record<string, unknown> | null
+    subtotal_paise: number
+    discount_paise: number
+    coupon_code: string | null
+    amount_due_paise: number
+    currency: string
+    order_id: string
+    payment_session_id: string | null
+    environment: "sandbox" | "production"
+    order_expires_at: Date
+  }>(
+    `WITH consumed AS (
+       UPDATE "checkout_handoff_tokens"
+       SET "consumed_at" = now()
+       WHERE "token_hash" = $1 AND "consumed_at" IS NULL AND "expires_at" > now()
+       RETURNING "invoice_id", "payment_order_id"
+     )
+     SELECT
+       c."invoice_id", c."payment_order_id",
+       i."invoice_number", i."status" AS invoice_status, i."product_kind", i."plan_name", i."location",
+       i."selection_json", i."subtotal_paise", i."discount_paise", i."coupon_code", i."amount_due_paise", i."currency",
+       po."order_id", po."payment_session_id", po."environment", po."expires_at" AS order_expires_at
+     FROM consumed c
+     JOIN "invoices" i ON i."id" = c."invoice_id"
+     JOIN "payment_orders" po ON po."id" = c."payment_order_id"`,
+    [tokenHash]
+  )
+
+  const row = rows[0]
+  if (!row) {
+    res.status(401).json({
+      error: "This checkout link has expired or was already used. Return to billing and click Pay Now again.",
+      code: "TOKEN_INVALID_OR_EXPIRED",
+    })
+    return
+  }
+
+  const returnToBillingUrl = `${config.canonicalAppUrl}/invoices/${encodeURIComponent(row.invoice_id)}`
+  const statusToken = signStatusToken(row.order_id, row.invoice_id, Date.now() + STATUS_TOKEN_TTL_MS)
+
+  res.json({
+    invoiceNumber: row.invoice_number,
+    invoiceStatus: row.invoice_status,
+    productName:
+      row.product_kind === "minecraft"
+        ? "Minecraft Hosting"
+        : row.product_kind === "hourly-lab"
+          ? "Hourly Testing Lab"
+          : row.product_kind === "discord-bot"
+            ? "Discord Bot Hosting"
+            : row.product_kind === "game"
+              ? "Game Server Hosting"
+              : row.plan_name,
+    planName: row.plan_name,
+    specs: extractSafeSpecs(row.selection_json, row.location),
+    billingDuration: formatBillingDuration(row.selection_json),
+    subtotalPaise: row.subtotal_paise,
+    discountPaise: row.discount_paise,
+    couponCode: row.coupon_code,
+    amountDuePaise: row.amount_due_paise,
+    currency: row.currency,
+    orderId: row.order_id,
+    paymentSessionId: row.invoice_status === "awaiting_payment" ? row.payment_session_id : null,
+    environment: row.environment,
+    expiresAt: row.order_expires_at,
+    returnToBillingUrl,
+    statusToken,
+  })
+})
+
+// POST /api/payments/checkout/status — server-authoritative status check for hypebite.host/pay?order_id=...
+paymentsRouter.post("/payments/checkout/status", handoffStatusLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private, max-age=0")
+  res.setHeader("Referrer-Policy", "no-referrer")
+  const parsed = z
+    .object({
+      orderId: z.string().trim().min(6).max(80).regex(/^[A-Za-z0-9\-_]+$/),
+      statusToken: z.string().trim().max(200).optional(),
+    })
+    .strict()
+    .safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid order reference.", code: "INVALID_ORDER_ID" })
+    return
+  }
+
+  const pool = getPool()
+  const { rows } = await pool.query<{
+    order_id: string
+    invoice_id: string
+    invoice_number: string
+    invoice_status: string
+    order_status: string
+    environment: "sandbox" | "production"
+    amount_due_paise: number
+    currency: string
+  }>(
+    `SELECT po."order_id", po."invoice_id", i."invoice_number", i."status" AS invoice_status,
+            po."status" AS order_status, po."environment", i."amount_due_paise", i."currency"
+     FROM "payment_orders" po
+     JOIN "invoices" i ON i."id" = po."invoice_id"
+     WHERE po."order_id" = $1
+     LIMIT 1`,
+    [parsed.data.orderId]
+  )
+  const row = rows[0]
+  if (!row) {
+    res.status(404).json({ error: "Payment order not found.", code: "ORDER_NOT_FOUND" })
+    return
+  }
+
+  let invoiceStatus = row.invoice_status
+  let paymentStatus = invoiceStatus === "paid" ? "success" : row.order_status
+
+  // Reconcile server-side with Cashfree if invoice is still awaiting payment (never trusts URL parameters)
+  if (invoiceStatus === "awaiting_payment" && isCashfreeActive() && row.environment === config.CASHFREE_ENV) {
+    try {
+      const cfPayments = await fetchCashfreeOrderPayments(row.order_id)
+      for (const p of cfPayments) {
+        if (!p.cf_payment_id || !p.payment_status) continue
+        const result = await applyVerifiedCashfreePayment({
+          orderId: row.order_id,
+          providerPaymentId: String(p.cf_payment_id),
+          paymentStatus: p.payment_status,
+          paymentAmount: p.payment_amount,
+          paymentCurrency: p.payment_currency,
+          paymentGroup: p.payment_group,
+          paymentTime: p.payment_time,
+          paymentMessage: p.payment_message,
+        })
+        if (result.outcome === "paid") {
+          invoiceStatus = "paid"
+          paymentStatus = "success"
+          break
+        }
+        if (result.outcome === "failed" || result.outcome === "user_dropped") {
+          paymentStatus = result.outcome
+        }
+      }
+    } catch {
+      // Keep DB status if Cashfree is temporarily unreachable
+    }
+  }
+
+  const hasValidStatusToken = verifyStatusToken(row.order_id, row.invoice_id, parsed.data.statusToken)
+  res.json({
+    orderId: row.order_id,
+    invoiceStatus,
+    paymentStatus,
+    environment: row.environment,
+    returnToBillingUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(row.invoice_id)}`,
+    // Only include invoice details when caller presents the matching HMAC statusToken issued during exchange
+    ...(hasValidStatusToken
+      ? {
+          invoiceNumber: row.invoice_number,
+          amountDuePaise: row.amount_due_paise,
+          currency: row.currency,
+        }
+      : {}),
+  })
+})
