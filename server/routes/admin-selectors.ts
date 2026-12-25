@@ -1,5 +1,6 @@
 import { Router } from "express"
 import { z } from "zod"
+import { config } from "../config.ts"
 import { getOfficialCatalogBundle } from "../catalog/authoritative.ts"
 import { getPool } from "../db/pool.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
@@ -392,6 +393,31 @@ adminSelectorsRouter.post("/servers/create", async (req, res) => {
     ]
   )
 
+  // Queue real Pterodactyl auto-provisioning for non-invoice Owner grants when enabled
+  let provisioningQueued = false
+  if (d.serviceType !== "paid_invoice") {
+    const extId = `hb-wiz-${svcId}`
+    await pool.query(
+      `INSERT INTO "provisioning_jobs" (
+         "id","service_id","user_id","kind","environment","external_id","plan_id","location","grant_reason","grant_expires_at","created_by_user_id","status"
+       ) VALUES ($1,$2,$3,'grant',$4,$5,$6,$7,$8,$9,$10,'pending')
+       ON CONFLICT ("external_id") DO NOTHING`,
+      [
+        generateId(),
+        svcId,
+        d.userId,
+        config.CASHFREE_ENV,
+        extId,
+        d.planId,
+        loc.name,
+        d.reason || "Created from Owner Server Wizard",
+        expiresAt,
+        ctx.user.id,
+      ]
+    )
+    provisioningQueued = true
+  }
+
   await createInAppNotification({
     userId: d.userId,
     category: "service",
@@ -409,5 +435,5 @@ adminSelectorsRouter.post("/servers/create", async (req, res) => {
     metadata: { userId: d.userId, planId: d.planId, location: loc.name, nodeId: selectedNodeId, nestId: d.nestId, eggId: d.eggId, serviceType: d.serviceType, customMode: d.customMode },
   })
 
-  res.status(201).json({ ok: true, service: rows[0], selectedNodeId })
+  res.status(201).json({ ok: true, service: rows[0], selectedNodeId, provisioningQueued })
 })

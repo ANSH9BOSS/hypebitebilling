@@ -972,7 +972,7 @@ export function ServerManagementView({
                       label="Memory"
                       value={live ? formatBytes(live.memoryBytes) : "—"}
                       points={samples.map((s) => s.memMb)}
-                      maxHint={Number(service.specs?.memoryMb ?? service.specs?.ramGb ? Number(service.specs.ramGb) * 1024 : 1024)}
+                      maxHint={Number(service.specs?.memoryMb ?? (service.specs?.ramGb ? Number(service.specs.ramGb) * 1024 : 1024))}
                     />
                     <Sparkline
                       label="Disk"
@@ -993,18 +993,51 @@ export function ServerManagementView({
               <div className="grid gap-6 lg:grid-cols-2">
                 <div className="rounded-2xl border border-border bg-card p-6">
                   <h3 className="text-sm font-semibold text-foreground">Purchased resource limits</h3>
-                  {Object.keys(service.specs ?? {}).length === 0 ? (
-                    <p className="mt-3 text-xs text-muted-foreground">No resource specs recorded for this service.</p>
-                  ) : (
-                    <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                      {Object.entries(service.specs).map(([k, v]) => (
-                        <div key={k} className="rounded-xl border border-border bg-surface-subtle p-3">
-                          <dt className="capitalize text-muted-foreground">{k.replace(/_/g, " ")}</dt>
-                          <dd className="mt-1 font-mono font-medium text-foreground">{String(v)}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
+                  {(() => {
+                    const raw = service.specs ?? {}
+                    const hiddenKeys = new Set([
+                      "overrides",
+                      "customMode",
+                      "createdByOwner",
+                      "complimentary",
+                      "eggId",
+                      "nestId",
+                      "nodeId",
+                      "reason",
+                    ])
+                    const formatSpec = (k: string, v: unknown): [string, string] | null => {
+                      if (v == null || v === "" || hiddenKeys.has(k)) return null
+                      if (typeof v === "object") return null
+                      if (k === "memoryMb") return ["RAM", `${Math.round(Number(v) / 1024 * 10) / 10} GB`]
+                      if (k === "diskMb") return ["Storage", `${Math.round(Number(v) / 1024 * 10) / 10} GB NVMe`]
+                      if (k === "cpuPercent") return ["CPU", `${Number(v)}%`]
+                      if (k === "ramGb") return ["RAM", `${Number(v)} GB`]
+                      if (k === "storageGb") return ["Storage", `${Number(v)} GB NVMe`]
+                      if (k === "backups") return ["Backups", `${Number(v)}`]
+                      if (k === "databases") return ["Databases", `${Number(v)}`]
+                      if (k === "ports") return ["Ports", `${Number(v)}`]
+                      if (k === "billingCycle") return ["Billing cycle", String(v)]
+                      if (k === "serviceType") return ["Service type", String(v).replace(/_/g, " ")]
+                      if (k === "eggName") return ["Software", String(v)]
+                      return [k.replace(/([A-Z])/g, " $1").replace(/_/g, " ").trim(), String(v)]
+                    }
+                    const items = Object.entries(raw)
+                      .map(([k, v]) => formatSpec(k, v))
+                      .filter((x): x is [string, string] => x !== null)
+                    if (items.length === 0) {
+                      return <p className="mt-3 text-xs text-muted-foreground">No resource specs recorded for this service.</p>
+                    }
+                    return (
+                      <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                        {items.map(([label, val]) => (
+                          <div key={label} className="rounded-xl border border-border bg-surface-subtle p-3">
+                            <dt className="capitalize text-muted-foreground">{label}</dt>
+                            <dd className="mt-1 font-mono font-medium text-foreground">{val}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )
+                  })()}
                 </div>
 
                 <div className="rounded-2xl border border-border bg-card p-6">

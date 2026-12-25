@@ -388,29 +388,43 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
       const serviceId = job.service_id ?? generateId()
       const lifecycleState = srv.installed ? "active" : "installing"
       const invMetaRes = job.invoice_id
-        ? await pool.query<{ product_kind: string; selection_json: { hours?: number } | null }>(
+        ? await pool.query<{ product_kind: string; selection_json: Record<string, unknown> | null }>(
             `SELECT "product_kind","selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`,
             [job.invoice_id]
           )
         : { rows: [] }
       const productKind = invMetaRes.rows[0]?.product_kind ?? "minecraft"
-      const hourlyHours = productKind === "hourly-lab" ? Math.max(1, Math.min(24, Number(invMetaRes.rows[0]?.selection_json?.hours ?? 1))) : null
+      const selJson = invMetaRes.rows[0]?.selection_json ?? {}
+      const hourlyHours = productKind === "hourly-lab" ? Math.max(1, Math.min(24, Number(selJson.hours ?? 1))) : null
       const expiresAtSql = srv.installed && hourlyHours ? new Date(Date.now() + hourlyHours * 3600 * 1000) : null
       const activatedAtSql = srv.installed && hourlyHours ? new Date() : null
+      const serviceSpecs = {
+        memoryMb: Number(mapping.memory_mb) || undefined,
+        diskMb: Number(mapping.disk_mb) || undefined,
+        cpuPercent: Number(mapping.cpu_percent) || undefined,
+        backups: Number(mapping.backups) || 0,
+        databases: Number(mapping.databases) || 0,
+        ports: 1 + (Number(mapping.extra_ports) || 0),
+        billingCycle: typeof selJson.cycle === "string" ? selJson.cycle : productKind === "hourly-lab" ? "hourly" : undefined,
+        eggName: typeof selJson.eggName === "string" ? selJson.eggName : undefined,
+      }
+      const panelBase = (config.PTERODACTYL_PANEL_URL || "https://panel.hypebite.host").replace(/\/+$/, "")
 
       await pool.query(
         `INSERT INTO "services" (
            "id","user_id","invoice_id","product_kind","plan_id","service_name","location",
            "status","billing_status","provisioning_status","runtime_status","lifecycle_state","suspension_reason_type",
            "external_id","pterodactyl_server_id","pterodactyl_server_identifier","pterodactyl_node_id",
-           "connection_address","panel_url","expires_at","hourly_activated_at"
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','paid',$8,'offline',$9,'none',$10,$11,$12,$13,$14,$15,$16,$17)
+           "connection_address","panel_url","expires_at","hourly_activated_at","specs_json"
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','paid',$8,'offline',$9,'none',$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
          ON CONFLICT ("external_id") DO UPDATE SET
            "pterodactyl_server_id"=EXCLUDED."pterodactyl_server_id",
            "pterodactyl_server_identifier"=EXCLUDED."pterodactyl_server_identifier",
            "connection_address"=EXCLUDED."connection_address",
+           "panel_url"=COALESCE(EXCLUDED."panel_url", "services"."panel_url"),
            "provisioning_status"=EXCLUDED."provisioning_status",
            "lifecycle_state"=EXCLUDED."lifecycle_state",
+           "specs_json"=CASE WHEN "services"."specs_json" = '{}'::jsonb THEN EXCLUDED."specs_json" ELSE "services"."specs_json" END,
            "expires_at"=COALESCE("services"."expires_at", EXCLUDED."expires_at"),
            "hourly_activated_at"=COALESCE("services"."hourly_activated_at", EXCLUDED."hourly_activated_at"),
            "updated_at"=now()`,
@@ -429,9 +443,10 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
           srv.identifier,
           srv.nodeId,
           srv.connectionAddress,
-          config.PTERODACTYL_PANEL_URL ? `${config.PTERODACTYL_PANEL_URL.replace(/\/+$/, "")}/server/${srv.identifier}` : null,
+          `${panelBase}/server/${srv.identifier}`,
           expiresAtSql,
           activatedAtSql,
+          JSON.stringify(serviceSpecs),
         ]
       )
       await pool.query(
