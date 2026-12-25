@@ -19,7 +19,9 @@ import { DashboardOverview } from "./components/dashboard/dashboard-overview"
 import { QuotesView } from "./components/dashboard/quotes-view"
 import { ServerManagementView, type ServerMgmtTab } from "./components/dashboard/server-management"
 import { AddonsMarketplaceView } from "./components/dashboard/addons-view"
+import { BetaTesterView } from "./components/dashboard/beta-view"
 import { KnowledgeBasePage, ReferralsView } from "./components/dashboard/kb-referrals-views"
+import { LegalCenterPage } from "./components/pages/legal-center-page"
 import { ServicesView } from "./components/dashboard/services-view"
 import { WalletView } from "./components/dashboard/wallet-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
@@ -377,6 +379,12 @@ export default function App() {
     if (pathname === "/delivery-policy") {
       return <PolicyPage slug="delivery-policy" />
     }
+    if (pathname === "/legal") {
+      return <LegalCenterPage slug={null} />
+    }
+    if (["/sla", "/acceptable-use", "/cookie-policy", "/abuse", "/cancellation-policy", "/affiliate-terms"].includes(pathname)) {
+      return <LegalCenterPage slug={pathname.slice(1)} />
+    }
 
     if (pathname === "/pricing") {
       return <PricingPage />
@@ -438,6 +446,16 @@ export default function App() {
     if (pathname === "/dashboard/referrals") {
       return (
         <ReferralsView
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/dashboard/beta") {
+      return (
+        <BetaTesterView
           pathname={pathname}
           user={user}
           onSignOut={() => void handleSignOut()}

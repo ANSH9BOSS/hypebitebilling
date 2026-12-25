@@ -24,6 +24,7 @@ import { dashboardRouter } from "./routes/dashboard.ts"
 import { adminAnalyticsMaintSlaRouter, publicMaintRouter } from "./routes/analytics-maintenance-sla.ts"
 import { kbAdminRouter, kbPublicRouter, referralsAdminRouter, referralsCustomerRouter } from "./routes/kb-referrals.ts"
 import { opsReadinessRouter } from "./routes/ops-readiness.ts"
+import { betaCustomerRouter, launchAdminRouter, launchPublicRouter } from "./routes/launch-ops.ts"
 import { lifecycleAdminRouter, walletAdminRouter, walletCustomerRouter } from "./routes/lifecycle-wallet.ts"
 import { modificationsAdminRouter, modificationsCustomerRouter } from "./routes/server-modifications.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
@@ -177,6 +178,9 @@ export function createApp() {
   app.use("/api/admin/kb", kbAdminRouter)
   app.use("/api/admin/referrals", referralsAdminRouter)
   app.use("/api/admin", opsReadinessRouter)
+  app.use("/api/admin", launchAdminRouter)
+  app.use("/api", launchPublicRouter)
+  app.use("/api", betaCustomerRouter)
   app.use("/api/admin", adminAnalyticsMaintSlaRouter)
   app.use("/api", publicMaintRouter)
   app.use("/api", kbPublicRouter)

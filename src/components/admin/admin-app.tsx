@@ -82,6 +82,7 @@ import {
   AdminWebsiteSettingsEditor,
 } from "./ops-views"
 import { AdminBackupsView, AdminReconciliationPanel } from "./ops-readiness-views"
+import { AdminBetaView, AdminLaunchControlView, AdminMonitoringView } from "./launch-ops-views"
 
 interface NavItem {
   label: string
@@ -219,6 +220,9 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Automation", to: "/admin/automation", icon: RefreshCw },
       { label: "Backups", to: "/admin/backups", icon: Database },
+      { label: "Monitoring", to: "/admin/monitoring", icon: Activity },
+      { label: "Private Beta", to: "/admin/beta", icon: Shield },
+      { label: "Launch Control", to: "/admin/launch", icon: Shield },
       { label: "System Health", to: "/admin/settings", icon: HeartPulse },
     ],
   },
@@ -420,6 +424,9 @@ export default function AdminApp({
       "/admin/sessions": "/api/admin/sessions",
       "/admin/automation": "/api/admin/automation",
       "/admin/backups": "/api/admin/backups",
+      "/admin/monitoring": "/api/admin/monitoring",
+      "/admin/beta": "/api/admin/beta",
+      "/admin/launch": "/api/admin/launch",
       "/admin/settings": "/api/admin/system",
     }
     return map[pathname] ?? ""
@@ -858,6 +865,12 @@ export default function AdminApp({
             <AdminDeploymentMappingsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/backups" ? (
             <AdminBackupsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/monitoring" ? (
+            <AdminMonitoringView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/beta" ? (
+            <AdminBetaView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/launch" ? (
+            <AdminLaunchControlView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/payments" ? (
             <>
               <AdminPaymentsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
