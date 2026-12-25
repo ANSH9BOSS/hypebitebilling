@@ -61,7 +61,7 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
         </RouteLink>
 
         {/* Primary hosting navigation */}
-        <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
+        <nav aria-label="Primary" className="hidden items-center gap-1 xl:flex">
           {NAV_ITEMS.map((item) => {
             const active = item.match(pathname)
             return (
@@ -95,7 +95,7 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
           </div>
 
           {user ? (
-            <div className="hidden items-center gap-1.5 sm:flex">
+            <div className="hidden items-center gap-1.5 xl:flex">
               <RouteLink
                 to="/profile"
                 className={`inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg border px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
@@ -138,7 +138,7 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
           ) : (
             <RouteLink
               to="/auth"
-              className="hidden min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:inline-flex"
+              className="hidden min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring xl:inline-flex"
             >
               Sign in
             </RouteLink>
@@ -149,7 +149,7 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
             onClick={() => setMobileOpen((v) => !v)}
             aria-expanded={mobileOpen}
             aria-label={mobileOpen ? "Close menu" : "Open menu"}
-            className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-card text-foreground md:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-card text-foreground xl:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             {mobileOpen ? (
               <X className="size-5" aria-hidden="true" />
@@ -169,7 +169,7 @@ export function Navbar({ pathname, user, invoiceCount }: NavbarProps) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16, ease: HB_EASE }}
-            className="border-t border-border bg-background px-4 py-4 md:hidden"
+            className="border-t border-border bg-background px-4 py-4 xl:hidden"
           >
             <div className="flex flex-col gap-1">
               {NAV_ITEMS.map((item) => {

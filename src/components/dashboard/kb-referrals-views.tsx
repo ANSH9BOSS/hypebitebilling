@@ -195,7 +195,7 @@ export function KnowledgeBasePage({ slug }: { slug?: string | null }) {
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {articles.map((a) => (
                     <RouteLink key={String(a.slug)} to={`/kb/${encodeURIComponent(String(a.slug))}`} className="rounded-2xl border border-border bg-card p-5 transition-colors hover:border-silver/45 space-y-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{String(a.category_slug)}</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{String(a.category_slug || "").replace(/-/g, " ")}</span>
                       <h2 className="text-sm font-semibold text-foreground">{String(a.title)}</h2>
                       <p className="text-xs text-muted-foreground line-clamp-2">{String(a.summary)}</p>
                     </RouteLink>
