@@ -1,6 +1,6 @@
 import { config } from "../config.ts"
 import { withTransaction } from "../db/pool.ts"
-import { findPanelServerByExternalId } from "../lib/pterodactyl.ts"
+import { findPanelServerByExternalId, getPterodactylConfig } from "../lib/pterodactyl.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
 
@@ -152,8 +152,8 @@ export async function runServerSyncSweep(): Promise<{
       }
     }
 
-    // If Pterodactyl app key configured, verify external_id existence safely
-    if (config.PTERODACTYL_PANEL_URL && config.PTERODACTYL_APP_KEY) {
+    // Verify linked server existence over local bridge or fallback HTTP API
+    if (getPterodactylConfig().configured) {
       const { rows: svcs } = await client.query<{ id: string; external_id: string; status: string }>(
         `SELECT "id","external_id","status" FROM "services"
          WHERE "external_id" IS NOT NULL AND "status" IN ('active','suspended')

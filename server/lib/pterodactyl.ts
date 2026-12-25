@@ -1,18 +1,29 @@
 import { config } from "../config.ts"
+import {
+  callPteroBridge,
+  isBridgeConfigured,
+  type BridgeEggDetail,
+  type BridgeLocation,
+  type BridgeNode,
+  type BridgeServer,
+} from "./ptero-bridge.ts"
 
 export interface PterodactylConfig {
   panelUrl: string
   appKey: string
+  bridgeConfigured: boolean
   configured: boolean
 }
 
 export function getPterodactylConfig(): PterodactylConfig {
   const panelUrl = (config.PTERODACTYL_PANEL_URL ?? "").trim().replace(/\/+$/, "")
   const appKey = (config.PTERODACTYL_APP_KEY ?? "").trim()
+  const bridgeConfigured = isBridgeConfigured()
   return {
     panelUrl,
     appKey,
-    configured: Boolean(panelUrl && appKey),
+    bridgeConfigured,
+    configured: bridgeConfigured || Boolean(panelUrl && appKey),
   }
 }
 
@@ -82,6 +93,10 @@ export interface PteroEggSummary {
 }
 
 export async function listPterodactylLocations(): Promise<PteroLocationSummary[]> {
+  if (isBridgeConfigured()) {
+    const res = await callPteroBridge<{ locations: BridgeLocation[] }>("locations.list")
+    return res.locations.map((l) => ({ id: l.id, short: l.short, long: l.long }))
+  }
   const data = await pteroFetch<{ data: Array<{ attributes: { id: number; short: string; long: string } }> }>(
     "/locations?per_page=100"
   )
@@ -89,6 +104,23 @@ export async function listPterodactylLocations(): Promise<PteroLocationSummary[]
 }
 
 export async function listPterodactylNodes(): Promise<PteroNodeSummary[]> {
+  if (isBridgeConfigured()) {
+    const res = await callPteroBridge<{ nodes: BridgeNode[] }>("nodes.list")
+    return res.nodes.map((n) => ({
+      id: n.id,
+      name: n.name,
+      locationId: n.locationId,
+      maintenanceMode: n.maintenanceMode,
+      memoryMb: n.memoryMb,
+      memoryOverallocatePct: n.memoryOverallocatePct,
+      diskMb: n.diskMb,
+      diskOverallocatePct: n.diskOverallocatePct,
+      allocatedMemoryMb: n.allocatedMemoryMb,
+      allocatedDiskMb: n.allocatedDiskMb,
+      freeAllocations: n.freeAllocations,
+      totalAllocations: n.totalAllocations,
+    }))
+  }
   const data = await pteroFetch<{
     data: Array<{
       attributes: {
@@ -131,6 +163,16 @@ export async function listPterodactylNodes(): Promise<PteroNodeSummary[]> {
 }
 
 export async function verifyEggBelongsToNest(nestId: number, eggId: number): Promise<PteroEggSummary> {
+  if (isBridgeConfigured()) {
+    const { egg } = await callPteroBridge<{ egg: BridgeEggDetail }>("eggs.get", { nestId, eggId })
+    return {
+      id: egg.id,
+      nestId: egg.nestId,
+      name: egg.name,
+      dockerImage: egg.dockerImage,
+      startup: egg.startup,
+    }
+  }
   const data = await pteroFetch<{
     attributes: { id: number; nest: number; name: string; docker_image: string; startup: string }
   }>(`/nests/${nestId}/eggs/${eggId}`)
@@ -161,6 +203,12 @@ export async function findOrCreatePanelUser(input: {
   firstName: string
   lastName: string
 }): Promise<{ id: number; email: string; username: string; created: boolean }> {
+  if (isBridgeConfigured()) {
+    return callPteroBridge<{ id: number; email: string; username: string; created: boolean }>(
+      "users.findOrCreate",
+      input
+    )
+  }
   const cleanUser = input.username.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 32) || `hb_${input.externalId.slice(0, 8)}`
   // 1. Check by external_id first
   try {
@@ -197,6 +245,11 @@ export async function findOrCreatePanelUser(input: {
 export async function findPanelServerByExternalId(
   externalId: string
 ): Promise<{ id: number; identifier: string; node: number; suspended: boolean } | null> {
+  if (isBridgeConfigured()) {
+    const { server } = await callPteroBridge<{ server: BridgeServer | null }>("servers.find", { externalId })
+    if (!server) return null
+    return { id: server.id, identifier: server.identifier, node: server.nodeId, suspended: server.suspended }
+  }
   try {
     const data = await pteroFetch<{
       attributes: { id: number; identifier: string; node: number; suspended: boolean }
@@ -209,9 +262,17 @@ export async function findPanelServerByExternalId(
 }
 
 export async function suspendPanelServer(serverId: number): Promise<void> {
+  if (isBridgeConfigured()) {
+    await callPteroBridge("servers.suspend", { serverId })
+    return
+  }
   await pteroFetch<void>(`/servers/${serverId}/suspend`, { method: "POST" })
 }
 
 export async function unsuspendPanelServer(serverId: number): Promise<void> {
+  if (isBridgeConfigured()) {
+    await callPteroBridge("servers.unsuspend", { serverId })
+    return
+  }
   await pteroFetch<void>(`/servers/${serverId}/unsuspend`, { method: "POST" })
 }

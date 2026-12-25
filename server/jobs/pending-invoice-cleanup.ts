@@ -1,5 +1,6 @@
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { fetchCashfreeOrderPayments, isCashfreeActive } from "../lib/cashfree.ts"
 import { recordAuditLog } from "../lib/security.ts"
 
 export interface PendingInvoiceCleanupResult {
@@ -44,6 +45,50 @@ export async function expirePendingCheckoutInvoices(
 
   if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0) {
     return { expiredCount: 0, expiredInvoiceNumbers: [], ttlMinutes: 0, deletedCount: 0 }
+  }
+
+  // Reconcile any active Cashfree orders on candidates BEFORE expiring them
+  if (isCashfreeActive()) {
+    try {
+      const { rows: activeOrders } = await getPool().query<{ order_id: string }>(
+        `SELECT po."order_id"
+         FROM "payment_orders" po
+         JOIN "invoices" i ON i."id" = po."invoice_id"
+         WHERE i."status" = 'awaiting_payment'
+           AND COALESCE(i."invoice_kind", 'checkout') = 'checkout'
+           AND i."created_at" < now() - ($1::int * interval '1 minute')
+           AND po."status" IN ('created', 'active')
+           AND po."environment" = $2
+         ORDER BY i."created_at" ASC
+         LIMIT 20`,
+        [ttlMinutes, config.CASHFREE_ENV]
+      )
+      if (activeOrders.length > 0) {
+        const { applyVerifiedCashfreePayment } = await import("../routes/payments.ts")
+        for (const row of activeOrders) {
+          try {
+            const payments = await fetchCashfreeOrderPayments(row.order_id)
+            for (const p of payments) {
+              if (!p.cf_payment_id || !p.payment_status) continue
+              await applyVerifiedCashfreePayment({
+                orderId: row.order_id,
+                providerPaymentId: String(p.cf_payment_id),
+                paymentStatus: p.payment_status,
+                paymentAmount: p.payment_amount,
+                paymentCurrency: p.payment_currency,
+                paymentGroup: p.payment_group,
+                paymentTime: p.payment_time,
+                paymentMessage: p.payment_message,
+              })
+            }
+          } catch {
+            // Keep processing other candidates; order stays preserved for later reconciliation
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: continue expiry sweep without deleting any records
+    }
   }
 
   const result = await withTransaction(async (client) => {

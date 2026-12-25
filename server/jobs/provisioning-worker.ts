@@ -185,6 +185,7 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         eligible_location_ids: Record<string, number>
         allocation_strategy: "least_allocated" | "most_free_ram" | "round_robin"
         cpu_percent: number
+        memory_mb: number
         disk_mb: number
         backups: number
         databases: number
@@ -238,10 +239,11 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         // 4. Intelligent capacity-checked node selection
         const { nodes } = await callPteroBridge<{ nodes: BridgeNode[] }>("nodes.list")
         const locId = mapping.eligible_location_ids?.[job.location]
+        const requiredMemoryMb = Math.max(128, Number(mapping.memory_mb) || 2048)
         const selectedNode = selectBestEligibleNode(nodes, {
           eligibleNodeIds: mapping.eligible_node_ids,
           eligibleLocationIds: locId ? [locId] : undefined,
-          requiredMemoryMb: Math.max(1024, Math.round(mapping.disk_mb / 5)),
+          requiredMemoryMb,
           requiredDiskMb: mapping.disk_mb,
           requiredAllocations: 1,
           strategy: mapping.allocation_strategy,
@@ -261,7 +263,7 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
           ownerId: pteroUser.id,
           nodeId: selectedNode.id,
           eggId: mapping.egg_id,
-          memoryMb: Math.max(1024, Math.round(mapping.disk_mb / 5)),
+          memoryMb: requiredMemoryMb,
           diskMb: mapping.disk_mb,
           cpuPercent: mapping.cpu_percent,
           dockerImage: mapping.docker_image || undefined,

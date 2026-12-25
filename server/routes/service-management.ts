@@ -4,6 +4,7 @@ import { getOfficialCatalogBundle } from "../catalog/authoritative.ts"
 import { getCyclePricePaise } from "../../src/catalog/pricing.ts"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { callPteroBridge, isBridgeConfigured } from "../lib/ptero-bridge.ts"
 import {
   computeProratedUpgradePaise,
   createServerAllocation,
@@ -113,11 +114,19 @@ serviceMgmtRouter.get("/services/:serviceId/overview", requireAuth, async (req, 
 
   let liveResources: Awaited<ReturnType<typeof getServerResources>> | null = null
   let liveUnavailableReason: string | null = null
-  if (!svc.pterodactyl_server_identifier) {
+  if (!svc.pterodactyl_server_identifier && !svc.pterodactyl_server_id) {
     liveUnavailableReason = "Server is not linked to Pterodactyl yet."
+  } else if (isBridgeConfigured() && svc.pterodactyl_server_id) {
+    try {
+      liveResources = await callPteroBridge<Awaited<ReturnType<typeof getServerResources>>>("servers.resources", {
+        serverId: svc.pterodactyl_server_id,
+      })
+    } catch {
+      liveUnavailableReason = "Wings node did not respond to local bridge telemetry request."
+    }
   } else if (!getPterodactylClientConfig().configured) {
     liveUnavailableReason = "Pterodactyl runtime client key is not configured on the VPS."
-  } else {
+  } else if (svc.pterodactyl_server_identifier) {
     try {
       liveResources = await getServerResources(svc.pterodactyl_server_identifier)
     } catch {
@@ -179,12 +188,16 @@ serviceMgmtRouter.post("/services/:serviceId/power", powerLimiter, requireAuth, 
     res.status(409).json({ error: "Suspended servers cannot accept power actions." })
     return
   }
-  if (!svc.pterodactyl_server_identifier) {
+  if (!svc.pterodactyl_server_identifier && !svc.pterodactyl_server_id) {
     res.status(409).json({ error: "Server is not provisioned on Pterodactyl yet." })
     return
   }
   try {
-    await sendServerPowerAction(svc.pterodactyl_server_identifier, parsed.data.signal)
+    if (isBridgeConfigured() && svc.pterodactyl_server_id && !getPterodactylClientConfig().configured) {
+      await callPteroBridge("servers.power", { serverId: svc.pterodactyl_server_id, signal: parsed.data.signal })
+    } else if (svc.pterodactyl_server_identifier) {
+      await sendServerPowerAction(svc.pterodactyl_server_identifier, parsed.data.signal)
+    }
     await logServiceActivity(svc.id, ctx.user.id, ctx.user.id, `power.${parsed.data.signal}`, `Sent ${parsed.data.signal} signal.`)
     res.json({ ok: true, signal: parsed.data.signal })
   } catch (err) {
@@ -213,9 +226,13 @@ serviceMgmtRouter.post("/services/:serviceId/console/command", cmdLimiter, requi
   if (!svc) { res.status(404).json({ error: "Service not found." }); return }
   const parsed = z.object({ command: z.string().trim().min(1).max(500) }).strict().safeParse(req.body)
   if (!parsed.success) { res.status(400).json({ error: "Enter a valid command." }); return }
-  if (!svc.pterodactyl_server_identifier) { res.status(409).json({ error: "Server not linked to Pterodactyl." }); return }
+  if (!svc.pterodactyl_server_identifier && !svc.pterodactyl_server_id) { res.status(409).json({ error: "Server not linked to Pterodactyl." }); return }
   try {
-    await sendServerCommand(svc.pterodactyl_server_identifier, parsed.data.command)
+    if (isBridgeConfigured() && svc.pterodactyl_server_id && !getPterodactylClientConfig().configured) {
+      await callPteroBridge("servers.command", { serverId: svc.pterodactyl_server_id, command: parsed.data.command })
+    } else if (svc.pterodactyl_server_identifier) {
+      await sendServerCommand(svc.pterodactyl_server_identifier, parsed.data.command)
+    }
     await logServiceActivity(svc.id, ctx.user.id, ctx.user.id, "console.command", `Sent console command.`)
     res.json({ ok: true })
   } catch (err) {

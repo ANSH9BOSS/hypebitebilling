@@ -96,6 +96,9 @@ export async function applyVerifiedCashfreePayment(input: {
     if (!order) {
       return { outcome: "order_not_found" as const }
     }
+    if (order.environment !== config.CASHFREE_ENV) {
+      return { outcome: "ignored_out_of_order" as const, invoiceId: order.invoice_id }
+    }
 
     const { rows: invRows } = await client.query<InvoiceRow>(
       `SELECT * FROM "invoices" WHERE "id" = $1 LIMIT 1 FOR UPDATE`,
@@ -366,6 +369,27 @@ paymentsRouter.get("/payments/config", (_req, res) => {
     provider: "cashfree",
     mode: config.CASHFREE_ENV,
   })
+})
+
+// GET /api/invoices/:invoiceId/payments — scoped customer payment history for one invoice
+paymentsRouter.get("/invoices/:invoiceId/payments", requireAuth, async (req, res) => {
+  const ctx = req.authCtx!
+  const lookup = String(req.params.invoiceId ?? "").trim()
+  const pool = getPool()
+  const { rows: invRows } = await pool.query<{ id: string }>(
+    `SELECT "id" FROM "invoices" WHERE "user_id" = $1 AND ("id" = $2 OR upper("invoice_number") = upper($2)) LIMIT 1`,
+    [ctx.user.id, lookup]
+  )
+  if (!invRows[0]) {
+    res.status(404).json({ error: "Invoice not found.", code: "NOT_FOUND" })
+    return
+  }
+  const { rows } = await pool.query(
+    `SELECT "id","provider","environment","provider_payment_id","amount_paise","currency","status","payment_method","flagged_for_review","paid_at","created_at"
+     FROM "payments" WHERE "invoice_id" = $1 AND "user_id" = $2 ORDER BY "created_at" DESC LIMIT 25`,
+    [invRows[0].id, ctx.user.id]
+  )
+  res.json({ items: rows })
 })
 
 // POST /api/invoices/:invoiceId/payments/cashfree — create or reuse a payable Cashfree order

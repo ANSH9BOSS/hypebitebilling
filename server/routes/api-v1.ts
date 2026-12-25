@@ -684,7 +684,33 @@ apiV1Router.post("/invoices", invoiceLimiter, requireOnboardingComplete, async (
         })
       }
 
-      // 3. Revalidate live catalog availability & price
+      // 3. Revalidate live catalog availability, Owner sales switches & mapping availability
+      const { rows: availBlocks } = await client.query<{ scope_type: string; scope_key: string }>(
+        `SELECT "scope_type", "scope_key" FROM "sales_availability"
+         WHERE "enabled" = false AND (
+           ("scope_type" = 'location' AND "scope_key" = $1) OR
+           ("scope_type" = 'product' AND "scope_key" = $2) OR
+           ("scope_type" = 'plan' AND "scope_key" = $3)
+         ) LIMIT 1`,
+        [q.location, q.product_kind, q.plan_id]
+      )
+      if (availBlocks.length > 0) {
+        throw Object.assign(new Error("New sales for this plan or location are temporarily paused."), {
+          status: 409,
+          code: "PLAN_UNAVAILABLE",
+        })
+      }
+      const { rows: mapBlock } = await client.query<{ is_available: boolean }>(
+        `SELECT "is_available" FROM "pterodactyl_plan_mappings" WHERE "plan_id" = $1 LIMIT 1`,
+        [q.plan_id]
+      )
+      if (mapBlock[0] && mapBlock[0].is_available === false) {
+        throw Object.assign(new Error("This plan configuration is currently unavailable for new orders."), {
+          status: 409,
+          code: "PLAN_UNAVAILABLE",
+        })
+      }
+
       let live
       try {
         live = computeAuthoritativeQuote(q.selection_json, q.location)
@@ -845,7 +871,7 @@ apiV1Router.get("/invoices", requireAuth, async (req, res) => {
     statusClause = ` AND "status" = 'awaiting_payment'`
   } else if (rawStatus === "overdue") {
     statusClause = ` AND "status" = 'awaiting_payment' AND "due_at" < now()`
-  } else if (["paid", "cancelled", "refunded"].includes(rawStatus)) {
+  } else if (["paid", "cancelled", "refunded", "expired"].includes(rawStatus)) {
     params.push(rawStatus)
     statusClause = ` AND "status" = $${params.length}`
   }

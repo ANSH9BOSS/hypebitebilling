@@ -6,7 +6,7 @@ import { getInvoiceExpirationTtlMinutes } from "../jobs/pending-invoice-cleanup.
 import { syncPterodactylInfrastructure } from "../jobs/provisioning-worker.ts"
 import { fetchCashfreeOrderPayments, isCashfreeActive } from "../lib/cashfree.ts"
 import { callPteroBridge, isBridgeConfigured, type BridgeEggDetail } from "../lib/ptero-bridge.ts"
-import { recordAuditLog } from "../lib/security.ts"
+import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
 import { applyVerifiedCashfreePayment } from "./payments.ts"
 
@@ -82,6 +82,92 @@ ownerOpsRouter.get("/infrastructure/nests/:nestId/eggs/:eggId", async (req, res)
   } catch (err) {
     res.status(503).json({ error: (err as Error).message, code: "BRIDGE_ERROR" })
   }
+})
+
+ownerOpsRouter.put("/infrastructure/mappings", async (req, res) => {
+  const ctx = req.authCtx!
+  const parsed = z
+    .object({
+      planId: z.string().trim().min(2).max(120),
+      softwareKey: z.string().trim().min(2).max(40).default("paper"),
+      nestId: z.number().int().positive(),
+      eggId: z.number().int().positive(),
+      eligibleLocationIds: z.record(z.string(), z.number().int().positive()).default({}),
+      eligibleNodeIds: z.array(z.number().int().positive()).min(1),
+      memoryMb: z.number().int().min(128).max(524288),
+      cpuPercent: z.number().int().min(10).max(6400),
+      diskMb: z.number().int().min(512).max(20000000),
+      backups: z.number().int().min(0).max(50).default(2),
+      databases: z.number().int().min(0).max(50).default(1),
+      extraPorts: z.number().int().min(0).max(20).default(1),
+      allocationStrategy: z.enum(["most_free_ram", "least_allocated", "round_robin"]).default("most_free_ram"),
+      dockerImage: z.string().trim().max(300).default(""),
+      startup: z.string().trim().max(1000).default(""),
+      environmentJson: z.record(z.string(), z.string()).default({}),
+      isAvailable: z.boolean().default(true),
+    })
+    .strict()
+    .safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid plan mapping payload." })
+    return
+  }
+  const d = parsed.data
+  let eggName = ""
+  let dockerImage = d.dockerImage
+  let dockerImagesJson: Record<string, string> | string[] = {}
+  let startup = d.startup
+  let requiredEnv: string[] = []
+  let verified = false
+
+  if (isBridgeConfigured()) {
+    try {
+      const { egg } = await callPteroBridge<{ egg: BridgeEggDetail }>("eggs.get", { nestId: d.nestId, eggId: d.eggId })
+      eggName = egg.name
+      if (!dockerImage) dockerImage = egg.dockerImage
+      dockerImagesJson = egg.dockerImages ?? {}
+      if (!startup) startup = egg.startup
+      requiredEnv = egg.variables.filter((v) => v.rules.includes("required")).map((v) => v.envVariable)
+      verified = true
+    } catch (err) {
+      res.status(400).json({ error: `Bridge egg check failed: ${(err as Error).message}` })
+      return
+    }
+  }
+
+  const { rows } = await getPool().query(
+    `INSERT INTO "pterodactyl_plan_mappings" (
+       "id","plan_id","software_key","nest_id","egg_id","egg_name","docker_image","docker_images_json",
+       "startup","environment_json","required_env_json","eligible_location_ids","eligible_node_ids",
+       "allocation_strategy","memory_mb","cpu_percent","disk_mb","backups","databases","extra_ports",
+       "is_available","verified","verified_at","verified_by_user_id","updated_at"
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::int[],$14,$15,$16,$17,$18,$19,$20,$21,$22,CASE WHEN $22 THEN now() ELSE NULL END,$23,now())
+     ON CONFLICT ("plan_id", "software_key") DO UPDATE SET
+       "nest_id"=EXCLUDED."nest_id","egg_id"=EXCLUDED."egg_id","egg_name"=EXCLUDED."egg_name",
+       "docker_image"=EXCLUDED."docker_image","docker_images_json"=EXCLUDED."docker_images_json",
+       "startup"=EXCLUDED."startup","environment_json"=EXCLUDED."environment_json",
+       "required_env_json"=EXCLUDED."required_env_json","eligible_location_ids"=EXCLUDED."eligible_location_ids",
+       "eligible_node_ids"=EXCLUDED."eligible_node_ids","allocation_strategy"=EXCLUDED."allocation_strategy",
+       "memory_mb"=EXCLUDED."memory_mb","cpu_percent"=EXCLUDED."cpu_percent","disk_mb"=EXCLUDED."disk_mb",
+       "backups"=EXCLUDED."backups","databases"=EXCLUDED."databases","extra_ports"=EXCLUDED."extra_ports",
+       "is_available"=EXCLUDED."is_available","verified"=EXCLUDED."verified",
+       "verified_at"=EXCLUDED."verified_at","verified_by_user_id"=EXCLUDED."verified_by_user_id","updated_at"=now()
+     RETURNING *`,
+    [
+      generateId(), d.planId, d.softwareKey, d.nestId, d.eggId, eggName, dockerImage,
+      JSON.stringify(dockerImagesJson), startup, JSON.stringify(d.environmentJson),
+      JSON.stringify(requiredEnv), JSON.stringify(d.eligibleLocationIds), d.eligibleNodeIds,
+      d.allocationStrategy, d.memoryMb, d.cpuPercent, d.diskMb, d.backups, d.databases, d.extraPorts,
+      d.isAvailable, verified, verified ? ctx.user.id : null,
+    ]
+  )
+  await recordAuditLog({
+    actorUserId: ctx.user.id,
+    targetId: `${d.planId}:${d.softwareKey}`,
+    eventType: "owner.infra_mapping_saved",
+    metadata: { nestId: d.nestId, eggId: d.eggId, nodeIds: d.eligibleNodeIds, memoryMb: d.memoryMb, verified },
+  })
+  res.json({ mapping: rows[0] })
 })
 
 // ---------- PHASE 4: OWNER-CONFIGURABLE INVOICE EXPIRATION TTL ----------
@@ -166,10 +252,11 @@ ownerOpsRouter.get("/payment-center", async (req, res) => {
       pool.query(
         `SELECT p."id", p."provider_payment_id", p."environment", p."amount_paise", p."currency", p."status",
                 p."payment_method", p."flagged_for_review", p."flag_reason", p."paid_at", p."created_at",
-                i."invoice_number", i."plan_name", u."email" AS customer_email
+                i."invoice_number", i."plan_name", u."email" AS customer_email, po."order_id"
          FROM "payments" p
          JOIN "invoices" i ON i."id" = p."invoice_id"
          JOIN "user" u ON u."id" = p."user_id"
+         LEFT JOIN "payment_orders" po ON po."id" = p."payment_order_id"
          ${where}
          ORDER BY p."created_at" DESC LIMIT 50`,
         params

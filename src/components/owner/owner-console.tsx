@@ -89,6 +89,19 @@ export function OwnerConsoleView({
   const [ttlInput, setTtlInput] = React.useState("10")
   const [txSearch, setTxSearch] = React.useState("")
   const [txEnv, setTxEnv] = React.useState<"" | "production" | "sandbox">("")
+  const [mapPlanId, setMapPlanId] = React.useState("mc-budget-pluto")
+  const [mapSoftware, setMapSoftware] = React.useState("paper")
+  const [mapNestId, setMapNestId] = React.useState("1")
+  const [mapEggId, setMapEggId] = React.useState("2")
+  const [mapNodeIds, setMapNodeIds] = React.useState("4")
+  const [mapMemMb, setMapMemMb] = React.useState("2048")
+  const [mapCpu, setMapCpu] = React.useState("100")
+  const [mapDiskMb, setMapDiskMb] = React.useState("10240")
+  const [mapBackups, setMapBackups] = React.useState("2")
+  const [mapDbs, setMapDbs] = React.useState("1")
+  const [mapExtraPorts, setMapExtraPorts] = React.useState("1")
+  const [mapStrategy, setMapStrategy] = React.useState<"most_free_ram" | "least_allocated" | "round_robin">("most_free_ram")
+  const [mapAvailable, setMapAvailable] = React.useState(true)
 
   const loadTab = React.useCallback(async (target: OwnerTab) => {
     setLoading(true)
@@ -472,6 +485,72 @@ export function OwnerConsoleView({
                   </tbody>
                 </table>
               </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const nodeIds = mapNodeIds.split(",").map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n > 0)
+                  void act(
+                    "/api/owner/infrastructure/mappings",
+                    "PUT",
+                    {
+                      planId: mapPlanId,
+                      softwareKey: mapSoftware,
+                      nestId: Number(mapNestId),
+                      eggId: Number(mapEggId),
+                      eligibleNodeIds: nodeIds,
+                      memoryMb: Number(mapMemMb),
+                      cpuPercent: Number(mapCpu),
+                      diskMb: Number(mapDiskMb),
+                      backups: Number(mapBackups),
+                      databases: Number(mapDbs),
+                      extraPorts: Number(mapExtraPorts),
+                      allocationStrategy: mapStrategy,
+                      isAvailable: mapAvailable,
+                    },
+                    "Plan mapping verified via local bridge and saved."
+                  )
+                }}
+                className="rounded-2xl border border-border bg-card p-5 space-y-3"
+              >
+                <h2 className="text-sm font-semibold text-foreground">Configure Plan → Pterodactyl Mapping</h2>
+                <p className="text-xs text-muted-foreground">Eggs and Docker images are verified directly via the private local bridge.</p>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <input required value={mapPlanId} onChange={(e) => setMapPlanId(e.target.value)} placeholder="Plan ID (mc-budget-pluto)" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required value={mapSoftware} onChange={(e) => setMapSoftware(e.target.value)} placeholder="Software (paper)" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapNestId} onChange={(e) => setMapNestId(e.target.value)} placeholder="Nest ID" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapEggId} onChange={(e) => setMapEggId(e.target.value)} placeholder="Egg ID" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required value={mapNodeIds} onChange={(e) => setMapNodeIds(e.target.value)} placeholder="Node IDs (e.g. 4,5)" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapMemMb} onChange={(e) => setMapMemMb(e.target.value)} placeholder="RAM MB" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapCpu} onChange={(e) => setMapCpu(e.target.value)} placeholder="CPU %" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapDiskMb} onChange={(e) => setMapDiskMb(e.target.value)} placeholder="Disk MB" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapBackups} onChange={(e) => setMapBackups(e.target.value)} placeholder="Backups" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapDbs} onChange={(e) => setMapDbs(e.target.value)} placeholder="Databases" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <input required type="number" value={mapExtraPorts} onChange={(e) => setMapExtraPorts(e.target.value)} placeholder="Extra ports" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
+                  <select value={mapStrategy} onChange={(e) => setMapStrategy(e.target.value as "most_free_ram" | "least_allocated" | "round_robin")} className="h-9 rounded-xl border border-input bg-background px-2 text-xs">
+                    <option value="most_free_ram">Most Free RAM</option>
+                    <option value="least_allocated">Least Allocated</option>
+                    <option value="round_robin">Round Robin</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <input type="checkbox" checked={mapAvailable} onChange={(e) => setMapAvailable(e.target.checked)} />
+                    <span>Available for new checkout orders</span>
+                  </label>
+                  <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Verify &amp; save mapping</button>
+                </div>
+                {((payload.mappings as Array<Record<string, unknown>>) ?? []).length > 0 && (
+                  <ul className="mt-3 divide-y divide-border border-t border-border pt-2 text-xs">
+                    {((payload.mappings as Array<Record<string, unknown>>) ?? []).map((m) => (
+                      <li key={String(m.id)} className="flex flex-wrap justify-between gap-2 py-2 font-mono">
+                        <span>{String(m.plan_id)} ({String(m.software_key)}) → nest:{String(m.nest_id)} egg:{String(m.egg_id)} ({String(m.egg_name)})</span>
+                        <span>{String(m.memory_mb ?? "?")}MB · nodes:[{Array.isArray(m.eligible_node_ids) ? m.eligible_node_ids.join(",") : ""}] · {m.is_available ? "Open" : "Paused"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </form>
             </div>
           )}
 
@@ -580,7 +659,18 @@ export function OwnerConsoleView({
                               <td className="py-2 pr-3 font-mono">{String(t.environment)}</td>
                               <td className="py-2 pr-3 font-semibold">{formatINR(Number(t.amount_paise) / 100)}</td>
                               <td className="py-2 pr-3">{String(t.status)}</td>
-                              <td className="py-2 font-mono">{String(t.provider_payment_id)}</td>
+                              <td className="py-2 font-mono">
+                                {String(t.provider_payment_id)}
+                                {Boolean(t.order_id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void act(`/api/owner/payment-center/orders/${encodeURIComponent(String(t.order_id))}/reconcile`, "POST", {}, `Reconciled order ${String(t.order_id)}.`)}
+                                    className="ml-2 rounded border border-border px-1.5 py-0.5 text-[10px] hover:border-silver/45"
+                                  >
+                                    Recheck
+                                  </button>
+                                )}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
