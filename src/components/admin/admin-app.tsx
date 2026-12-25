@@ -53,6 +53,17 @@ import { AdminLocationsManager, AdminLogsManager } from "./locations-logging-vie
 import { AdminCustomersManager } from "./customers-views"
 import { AdminTicketsManager } from "./tickets-views"
 import { AdminServerCreateWizard } from "./server-create-wizard"
+import {
+  AdminAutomationView,
+  AdminCouponsView,
+  AdminIntegrationsView,
+  AdminInvoicesView,
+  AdminMappingsView,
+  AdminPaymentsView,
+  AdminProvisioningView,
+  AdminServersView,
+  AdminWebsiteSettingsEditor,
+} from "./ops-views"
 
 interface NavItem {
   label: string
@@ -273,7 +284,11 @@ export default function AdminApp({
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [data, setData] = React.useState<Record<string, unknown>>({})
+  const [liveEnabled, setLiveEnabled] = React.useState(true)
+  const [liveConnected, setLiveConnected] = React.useState(false)
+  const [lastSyncedAt, setLastSyncedAt] = React.useState<string>("")
   const requestNumber = React.useRef(0)
+  const liveReloadTimer = React.useRef<number | null>(null)
 
   // Customer detail route detection
   const customerDetailMatch = pathname.match(/^\/admin\/customers\/([^/]+)$/)
@@ -309,8 +324,6 @@ export default function AdminApp({
     if (pathname === "/admin/analytics") return `/api/admin/analytics?range=${range}`
     if (pathname === "/admin/logs") return `/api/admin/activity?limit=60`
     if (pathname === "/admin/customers") return `/api/admin/customers${globalSearch ? `?q=${encodeURIComponent(globalSearch)}` : ""}`
-    if (pathname === "/admin/website/media") return "/api/admin/media"
-    if (["/admin/website/branding", "/admin/website/seo"].includes(pathname)) return "/api/admin/website/branding"
     if (pathname.startsWith("/admin/website")) return `/api/admin/website`
     if (pathname.startsWith("/admin/locations")) return `/api/admin/locations`
     if (pathname.startsWith("/admin/logs") || pathname === "/admin/alerts") return `/api/admin/logs`
@@ -360,7 +373,7 @@ export default function AdminApp({
     return map[pathname] ?? ""
   }, [pathname, range, customerDetailId, globalSearch])
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (silent = false) => {
     const current = ++requestNumber.current
     if (!resolveEndpoint()) {
       setLoading(false)
@@ -368,23 +381,57 @@ export default function AdminApp({
       setError("Page not found.")
       return
     }
-    setLoading(true)
-    setError(null)
+    if (!silent) setLoading(true)
+    if (!silent) setError(null)
     const res = await apiJson<Record<string, unknown>>(resolveEndpoint())
     if (current !== requestNumber.current) return
     if (!res.ok) {
-      setError(String((res.data as { error?: string })?.error ?? "Owner MFA verification is required to access the Admin Panel."))
-      setData({})
+      if (!silent) {
+        setError(String((res.data as { error?: string })?.error ?? "Owner MFA verification is required to access the Admin Panel."))
+        setData({})
+      }
     } else {
       setData(res.data)
+      setLastSyncedAt(new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }))
     }
-    setLoading(false)
+    if (!silent) setLoading(false)
   }, [resolveEndpoint])
 
   React.useEffect(() => {
-    if (user?.role === "owner") void load()
+    if (user?.role === "owner") void load(false)
     else setLoading(false)
   }, [user, load])
+
+  // Global real-time SSE auto-updater (silent, zero flicker, pauses auto-reload on form-heavy views!)
+  const AUTO_REFRESH_ROUTES = new Set([
+    "/admin", "/admin/analytics", "/admin/activity", "/admin/invoices", "/admin/orders",
+    "/admin/payments", "/admin/servers", "/admin/provisioning", "/admin/sessions",
+    "/admin/security", "/admin/webhooks", "/admin/discord", "/admin/email", "/admin/integrations",
+    "/admin/nodes", "/admin/backups", "/admin/settings",
+  ])
+  React.useEffect(() => {
+    if (user?.role !== "owner" || !liveEnabled) {
+      setLiveConnected(false)
+      return
+    }
+    const es = new EventSource("/api/admin/logs/live", { withCredentials: true })
+    es.addEventListener("connected", () => setLiveConnected(true))
+    es.addEventListener("log", () => {
+      if (!AUTO_REFRESH_ROUTES.has(pathname)) return
+      if (liveReloadTimer.current) window.clearTimeout(liveReloadTimer.current)
+      liveReloadTimer.current = window.setTimeout(() => { void load(true) }, 600)
+    })
+    es.onerror = () => setLiveConnected(false)
+    const fallback = window.setInterval(() => {
+      if (AUTO_REFRESH_ROUTES.has(pathname)) void load(true)
+    }, 15_000)
+    return () => {
+      es.close()
+      setLiveConnected(false)
+      window.clearInterval(fallback)
+      if (liveReloadTimer.current) window.clearTimeout(liveReloadTimer.current)
+    }
+  }, [user?.role, liveEnabled, load, pathname])
 
   const mutate = async (url: string, method: "POST" | "PUT" | "PATCH" | "DELETE", body?: unknown, msg = "Saved.") => {
     setNotice(null)
@@ -550,6 +597,22 @@ export default function AdminApp({
               <span>Search or jump…</span>
               <kbd className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px]">Ctrl K</kbd>
             </button>
+            <button
+              type="button"
+              onClick={() => setLiveEnabled((v) => !v)}
+              title={liveEnabled ? "Live SSE updates active (click to pause)" : "Live updates paused (click to resume)"}
+              className={`hidden h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium sm:inline-flex ${
+                liveEnabled && liveConnected
+                  ? "border-success/35 bg-success/10 text-success"
+                  : liveEnabled
+                    ? "border-warning/35 bg-warning/10 text-warning"
+                    : "border-border bg-background text-muted-foreground"
+              }`}
+            >
+              <span className={`size-1.5 rounded-full ${liveEnabled && liveConnected ? "bg-success animate-pulse" : liveEnabled ? "bg-warning" : "bg-muted-foreground"}`} />
+              <span>{liveEnabled ? (liveConnected ? "Live" : "Syncing") : "Paused"}</span>
+              {lastSyncedAt && <span className="font-mono text-[10px] opacity-80">{lastSyncedAt}</span>}
+            </button>
             <button type="button" onClick={() => void load()} aria-label="Refresh view" className="rounded-lg border border-border bg-background p-1.5 hover:border-silver/45">
               <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
             </button>
@@ -691,6 +754,26 @@ export default function AdminApp({
             <AdminCustomersManager key={pathname} pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/servers/create" ? (
             <AdminServerCreateWizard onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/servers" ? (
+            <AdminServersView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/provisioning" ? (
+            <AdminProvisioningView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/coupons" ? (
+            <AdminCouponsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/mappings" ? (
+            <AdminMappingsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/payments" ? (
+            <AdminPaymentsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/invoices" || pathname === "/admin/orders" ? (
+            <AdminInvoicesView data={data} title={activeLabel} />
+          ) : pathname === "/admin/integrations" || pathname === "/admin/discord" || pathname === "/admin/email" ? (
+            <AdminIntegrationsView data={data} ownerEmail={user.email} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/automation" ? (
+            <AdminAutomationView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/website/seo" ? (
+            <AdminWebsiteSettingsEditor settingKey="seo" data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/website/branding" ? (
+            <AdminWebsiteSettingsEditor settingKey="social" data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname.startsWith("/admin/tickets") ? (
             <AdminTicketsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/hero" ? (
