@@ -19,6 +19,7 @@ import { DashboardOverview } from "./components/dashboard/dashboard-overview"
 import { QuotesView } from "./components/dashboard/quotes-view"
 import { ServerManagementView, type ServerMgmtTab } from "./components/dashboard/server-management"
 import { AddonsMarketplaceView } from "./components/dashboard/addons-view"
+import { KnowledgeBasePage, ReferralsView } from "./components/dashboard/kb-referrals-views"
 import { ServicesView } from "./components/dashboard/services-view"
 import { WalletView } from "./components/dashboard/wallet-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
@@ -432,6 +433,21 @@ export default function App() {
           onSignOut={() => void handleSignOut()}
         />
       )
+    }
+
+    if (pathname === "/dashboard/referrals") {
+      return (
+        <ReferralsView
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/kb" || pathname.startsWith("/kb/")) {
+      const slug = pathname.startsWith("/kb/") ? decodeURIComponent(pathname.slice("/kb/".length)) : null
+      return <KnowledgeBasePage slug={slug} />
     }
 
     if (pathname === "/dashboard/services") {

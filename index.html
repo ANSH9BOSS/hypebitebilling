@@ -3,7 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HypeBite Hosting — Minecraft, Game, Bot & VPS Hosting</title>
+    <title>HypeBite Hosting — Minecraft, Game, Bot &amp; VPS Hosting</title>
+    <meta name="theme-color" content="#09090b" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <meta
       name="description"
       content="Configure Minecraft servers, hourly testing labs, Discord bots, 15 game titles, VPS, and custom VDS hosting across Delhi, Mumbai, and Noida."
@@ -41,5 +43,12 @@
   <body class="bg-background text-foreground antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker.register("/sw.js").catch(function () {});
+        });
+      }
+    </script>
   </body>
 </html>

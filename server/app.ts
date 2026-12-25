@@ -21,6 +21,8 @@ import { adminAutomationCenterRouter, customerAutomationRouter } from "./routes/
 import { adminMappingsRouter, publicMappingsRouter } from "./routes/deployment-mappings.ts"
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
+import { adminAnalyticsMaintSlaRouter, publicMaintRouter } from "./routes/analytics-maintenance-sla.ts"
+import { kbAdminRouter, kbPublicRouter, referralsAdminRouter, referralsCustomerRouter } from "./routes/kb-referrals.ts"
 import { lifecycleAdminRouter, walletAdminRouter, walletCustomerRouter } from "./routes/lifecycle-wallet.ts"
 import { modificationsAdminRouter, modificationsCustomerRouter } from "./routes/server-modifications.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
@@ -171,6 +173,12 @@ export function createApp() {
   app.use("/api/admin/wallet", walletAdminRouter)
   app.use("/api/admin/lifecycle", lifecycleAdminRouter)
   app.use("/api/admin/modifications", modificationsAdminRouter)
+  app.use("/api/admin/kb", kbAdminRouter)
+  app.use("/api/admin/referrals", referralsAdminRouter)
+  app.use("/api/admin", adminAnalyticsMaintSlaRouter)
+  app.use("/api", publicMaintRouter)
+  app.use("/api", kbPublicRouter)
+  app.use("/api", referralsCustomerRouter)
   app.use("/api", modificationsCustomerRouter)
   app.use("/api", walletCustomerRouter)
   app.use("/api", customerAutomationRouter)

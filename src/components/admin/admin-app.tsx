@@ -57,6 +57,13 @@ import { AdminAutomationCenterView } from "./automation-center-view"
 import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
 import { AdminLifecycleSectionView, AdminWalletView } from "./lifecycle-views"
 import { AdminModificationsView } from "./modifications-admin-views"
+import {
+  AdminAdvancedAnalyticsView,
+  AdminKbView,
+  AdminMaintenanceView,
+  AdminReferralsView,
+  AdminSlaView,
+} from "./platform-modules-views"
 import { AdminContactInquiriesView, AdminPoliciesManager } from "./policies-admin-view"
 import {
   AdminPterodactylAccountsView,
@@ -92,6 +99,10 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Dashboard", to: "/admin", icon: LayoutDashboard },
       { label: "Analytics", to: "/admin/analytics", icon: BarChart3 },
+      { label: "Maintenance", to: "/admin/maintenance", icon: Settings },
+      { label: "SLA", to: "/admin/sla", icon: Shield },
+      { label: "Knowledge Base", to: "/admin/kb", icon: FileText },
+      { label: "Referrals", to: "/admin/referrals", icon: Tag },
       { label: "Live Activity", to: "/admin/activity", icon: Activity },
     ],
   },
@@ -345,7 +356,11 @@ export default function AdminApp({
   const resolveEndpoint = React.useCallback((): string => {
     if (customerDetailId) return `/api/admin/customers/${encodeURIComponent(customerDetailId)}`
     if (pathname === "/admin") return `/api/admin/dashboard?range=${range}`
-    if (pathname === "/admin/analytics") return `/api/admin/analytics?range=${range}`
+    if (pathname === "/admin/analytics") return `/api/admin/analytics/full`
+    if (pathname === "/admin/maintenance") return `/api/admin/maintenance`
+    if (pathname === "/admin/sla") return `/api/admin/sla`
+    if (pathname === "/admin/kb") return `/api/admin/kb`
+    if (pathname === "/admin/referrals") return `/api/admin/referrals`
     if (pathname === "/admin/logs") return `/api/admin/activity?limit=60`
     if (pathname === "/admin/customers") return `/api/admin/customers${globalSearch ? `?q=${encodeURIComponent(globalSearch)}` : ""}`
     if (pathname.startsWith("/admin/website")) return `/api/admin/website`
@@ -800,6 +815,16 @@ export default function AdminApp({
             <AdminModificationsView mode="migrations" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/modification-history" ? (
             <AdminModificationsView mode="history" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/analytics" ? (
+            <AdminAdvancedAnalyticsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/maintenance" ? (
+            <AdminMaintenanceView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/sla" ? (
+            <AdminSlaView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/kb" ? (
+            <AdminKbView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/referrals" ? (
+            <AdminReferralsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/products/addons" ? (
             <AdminModificationsView mode="addons" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/pterodactyl/accounts" ? (

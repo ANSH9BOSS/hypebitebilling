@@ -1,6 +1,8 @@
 import {
   Bell,
+  BookOpen,
   FileText,
+  Gift,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -186,6 +188,18 @@ export function DashboardShell({
       to: "/dashboard/addons",
       icon: Package,
       match: (p) => p.startsWith("/dashboard/addons"),
+    },
+    {
+      label: "Referrals",
+      to: "/dashboard/referrals",
+      icon: Gift,
+      match: (p) => p.startsWith("/dashboard/referrals"),
+    },
+    {
+      label: "Help / KB",
+      to: "/kb",
+      icon: BookOpen,
+      match: (p) => p.startsWith("/kb"),
     },
     {
       label: "Quotes",
