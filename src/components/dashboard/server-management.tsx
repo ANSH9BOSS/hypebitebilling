@@ -26,6 +26,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
+import { openPterodactylSso } from "../../lib/pterodactyl-sso"
 import { RouteLink } from "../../router"
 import { DashboardShell, type DashboardShellUser } from "./dashboard-shell"
 
@@ -729,15 +730,18 @@ export function ServerManagementView({
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {service?.panelUrl && (
-            <a
-              href={service.panelUrl}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => {
+                void openPterodactylSso(service.id).then((r) => {
+                  if (!r.ok && r.fallbackUrl) window.open(r.fallbackUrl, "_blank", "noopener,noreferrer")
+                })
+              }}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-foreground"
             >
               <span>Open Panel</span>
               <ExternalLink className="size-3.5" aria-hidden="true" />
-            </a>
+            </button>
           )}
           <button
             type="button"

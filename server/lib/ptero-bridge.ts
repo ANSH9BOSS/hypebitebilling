@@ -83,6 +83,29 @@ export interface BridgeServer {
   installFailed: boolean
 }
 
+export interface BridgeServerEnriched extends BridgeServer {
+  ownerUsername: string | null
+  ownerEmail: string | null
+  ownerUuid: string | null
+  ownerRootAdmin: boolean
+  nodeName: string | null
+  locationId: number | null
+  locationShort: string | null
+  nestName: string | null
+  eggName: string | null
+}
+
+export interface BridgeUserSummary {
+  id: number
+  uuid: string
+  username: string
+  email: string
+  externalId: string | null
+  rootAdmin: boolean
+  twoFactorEnabled: boolean
+  serverCount?: number
+}
+
 export function isBridgeConfigured(): boolean {
   const sock = (config.PTERO_BRIDGE_SOCKET ?? "").trim()
   const tokFile = (config.PTERO_BRIDGE_TOKEN_FILE ?? "").trim()

@@ -12,7 +12,7 @@ import {
   type BridgeServer,
 } from "../lib/ptero-bridge.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
-import { enqueueNotification } from "../notifications/outbox.ts"
+import { enqueueServerDeliveryNotifications } from "../lib/server-delivery.ts"
 
 export interface InfraSyncResult {
   syncedAt: string
@@ -252,7 +252,7 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
         const user = uRows[0]
         if (!user) throw new Error("Customer account not found.")
         const [firstName, ...restName] = (user.name || "HypeBite Customer").split(" ")
-        const pteroUser = await callPteroBridge<{ id: number; email: string; username: string }>(
+        const pteroUser = await callPteroBridge<{ id: number; uuid?: string; email: string; username: string }>(
           "users.findOrCreate",
           {
             externalId: user.id,
@@ -263,10 +263,14 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
           }
         )
         await pool.query(
-          `INSERT INTO "pterodactyl_accounts" ("id","user_id","pterodactyl_user_id","pterodactyl_username","pterodactyl_email","linked_via")
-           VALUES ($1,$2,$3,$4,$5,'auto_provision')
-           ON CONFLICT ("user_id") DO NOTHING`,
-          [generateId(), user.id, pteroUser.id, pteroUser.username, pteroUser.email]
+          `INSERT INTO "pterodactyl_accounts" ("id","user_id","pterodactyl_user_id","pterodactyl_uuid","pterodactyl_username","pterodactyl_email","linked_via","verified_at")
+           VALUES ($1,$2,$3,$4,$5,$6,'auto_provision',now())
+           ON CONFLICT ("user_id") DO UPDATE SET
+             "pterodactyl_uuid" = COALESCE(EXCLUDED."pterodactyl_uuid", "pterodactyl_accounts"."pterodactyl_uuid"),
+             "pterodactyl_username" = EXCLUDED."pterodactyl_username",
+             "pterodactyl_email" = EXCLUDED."pterodactyl_email",
+             "updated_at" = now()`,
+          [generateId(), user.id, pteroUser.id, pteroUser.uuid ?? null, pteroUser.username, pteroUser.email]
         )
 
         // 4. Intelligent capacity-checked node selection
@@ -385,7 +389,7 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
       }
 
       // 6. Persist linked service & enqueue branded notification (starts Hourly Lab countdown ONLY after activation!)
-      const serviceId = job.service_id ?? generateId()
+      let serviceId = job.service_id ?? generateId()
       const lifecycleState = srv.installed ? "active" : "installing"
       const invMetaRes = job.invoice_id
         ? await pool.query<{ product_kind: string; selection_json: Record<string, unknown> | null }>(
@@ -410,93 +414,90 @@ export async function runProvisioningWorkerSweep(): Promise<{ processed: number 
       }
       const panelBase = (config.PTERODACTYL_PANEL_URL || "https://panel.hypebite.host").replace(/\/+$/, "")
 
-      await pool.query(
-        `INSERT INTO "services" (
-           "id","user_id","invoice_id","product_kind","plan_id","service_name","location",
-           "status","billing_status","provisioning_status","runtime_status","lifecycle_state","suspension_reason_type",
-           "external_id","pterodactyl_server_id","pterodactyl_server_identifier","pterodactyl_node_id",
-           "connection_address","panel_url","expires_at","hourly_activated_at","specs_json"
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','paid',$8,'offline',$9,'none',$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
-         ON CONFLICT ("external_id") DO UPDATE SET
-           "pterodactyl_server_id"=EXCLUDED."pterodactyl_server_id",
-           "pterodactyl_server_identifier"=EXCLUDED."pterodactyl_server_identifier",
-           "connection_address"=EXCLUDED."connection_address",
-           "panel_url"=COALESCE(EXCLUDED."panel_url", "services"."panel_url"),
-           "provisioning_status"=EXCLUDED."provisioning_status",
-           "lifecycle_state"=EXCLUDED."lifecycle_state",
-           "specs_json"=CASE WHEN "services"."specs_json" = '{}'::jsonb THEN EXCLUDED."specs_json" ELSE "services"."specs_json" END,
-           "expires_at"=COALESCE("services"."expires_at", EXCLUDED."expires_at"),
-           "hourly_activated_at"=COALESCE("services"."hourly_activated_at", EXCLUDED."hourly_activated_at"),
-           "updated_at"=now()`,
-        [
-          serviceId,
-          job.user_id,
-          job.invoice_id,
-          productKind,
-          job.plan_id,
-          srv.name,
-          job.location,
-          srv.installed ? "ready" : "installing",
-          lifecycleState,
-          job.external_id,
-          srv.id,
-          srv.identifier,
-          srv.nodeId,
-          srv.connectionAddress,
-          `${panelBase}/server/${srv.identifier}`,
-          expiresAtSql,
-          activatedAtSql,
-          JSON.stringify(serviceSpecs),
-        ]
-      )
-      await pool.query(
-        `UPDATE "provisioning_jobs"
-         SET "status" = 'completed', "install_status" = $2, "selected_node_id" = $3,
-             "selected_allocation_id" = $4, "pterodactyl_server_id" = $5,
-             "pterodactyl_server_identifier" = $6, "updated_at" = now()
-         WHERE "id" = $1`,
-        [job.id, srv.installed ? "ready" : "installing", srv.nodeId, srv.allocationId, srv.id, srv.identifier]
-      )
+      const panelUrl = `${panelBase}/server/${encodeURIComponent(srv.identifier)}`
+      // A retry must never see a completed job without its delivery messages.
+      await withTransaction(async (client) => {
+        // The owner wizard pre-creates a service. Checkout retries instead share an external ID.
+        const saved = await client.query<{ id: string }>(
+          `INSERT INTO "services" (
+             "id","user_id","invoice_id","product_kind","plan_id","service_name","location",
+             "status","billing_status","provisioning_status","runtime_status","lifecycle_state","suspension_reason_type",
+             "external_id","pterodactyl_server_id","pterodactyl_server_identifier","pterodactyl_node_id",
+             "connection_address","panel_url","expires_at","hourly_activated_at","specs_json"
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','paid',$8,'offline',$9,'none',$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+           ON CONFLICT (${job.service_id ? '"id"' : '"external_id"'}) DO UPDATE SET
+             "external_id"=EXCLUDED."external_id",
+             "status"=CASE WHEN "services"."status"='provisioning' THEN 'active' ELSE "services"."status" END,
+             "pterodactyl_node_id"=EXCLUDED."pterodactyl_node_id",
+             "pterodactyl_server_id"=EXCLUDED."pterodactyl_server_id",
+             "pterodactyl_server_identifier"=EXCLUDED."pterodactyl_server_identifier",
+             "connection_address"=EXCLUDED."connection_address",
+             "panel_url"=COALESCE(EXCLUDED."panel_url", "services"."panel_url"),
+             "provisioning_status"=EXCLUDED."provisioning_status",
+             "lifecycle_state"=EXCLUDED."lifecycle_state",
+             "specs_json"=CASE WHEN "services"."specs_json" = '{}'::jsonb THEN EXCLUDED."specs_json" ELSE "services"."specs_json" END,
+             "expires_at"=COALESCE("services"."expires_at", EXCLUDED."expires_at"),
+             "hourly_activated_at"=COALESCE("services"."hourly_activated_at", EXCLUDED."hourly_activated_at"),
+             "updated_at"=now()
+           WHERE "services"."user_id"=EXCLUDED."user_id"
+             AND ("services"."external_id" IS NULL OR "services"."external_id"=EXCLUDED."external_id")
+             AND ("services"."pterodactyl_server_id" IS NULL OR "services"."pterodactyl_server_id"=EXCLUDED."pterodactyl_server_id")
+           RETURNING "id"`,
+          [
+            serviceId,
+            job.user_id,
+            job.invoice_id,
+            productKind,
+            job.plan_id,
+            srv.name,
+            job.location,
+            srv.installed ? "ready" : "installing",
+            lifecycleState,
+            job.external_id,
+            srv.id,
+            srv.identifier,
+            srv.nodeId,
+            srv.connectionAddress,
+            panelUrl,
+            expiresAtSql,
+            activatedAtSql,
+            JSON.stringify(serviceSpecs),
+          ]
+        )
+        if (!saved.rows[0]) throw new Error("Service ownership or server mapping changed during provisioning.")
+        serviceId = saved.rows[0].id
+        await client.query(
+          `UPDATE "provisioning_jobs"
+           SET "service_id" = $7, "status" = 'completed', "install_status" = $2, "selected_node_id" = $3,
+               "selected_allocation_id" = $4, "pterodactyl_server_id" = $5,
+               "pterodactyl_server_identifier" = $6, "updated_at" = now()
+           WHERE "id" = $1`,
+          [job.id, srv.installed ? "ready" : "installing", srv.nodeId, srv.allocationId, srv.id, srv.identifier, serviceId]
+        )
 
-      const { rows: uRows } = await pool.query<{ email: string; emailVerified: boolean }>(
-        `SELECT "email","emailVerified" FROM "user" WHERE "id" = $1 LIMIT 1`,
-        [job.user_id]
-      )
-      const { rows: dpRows } = await pool.query<{ discord_user_id: string }>(
-        `SELECT "discord_user_id" FROM "discord_profiles" WHERE "user_id" = $1 LIMIT 1`,
-        [job.user_id]
-      )
-      const evt = srv.installed ? "hosting.server_ready" : "hosting.install_started"
-      const payload = {
-        serviceId,
-        serviceName: srv.name,
-        connectionAddress: srv.connectionAddress,
-        location: job.location,
-        occurredAt: new Date().toISOString(),
-      }
-      if (uRows[0]?.email) {
-        await enqueueNotification({
-          idempotencyKey: `hosting:${evt}:email:${job.id}`,
-          domain: "hosting",
+        const evt = srv.installed ? "hosting.server_ready" : "hosting.install_started"
+        await enqueueServerDeliveryNotifications({
+          serviceId,
           eventType: evt,
-          channel: "email",
-          recipientUserId: job.user_id,
-          recipientAddress: uRows[0].email,
-          payload,
+          idempotencySuffix: job.id,
+          client,
+          overrides: {
+            serviceName: srv.name,
+            connectionAddress: srv.connectionAddress,
+            location: job.location,
+            panelUrl,
+            memoryMb: srv.memoryMb,
+            cpuPercent: srv.cpuPercent,
+            diskMb: srv.diskMb,
+          },
         })
-      }
-      if (dpRows[0]?.discord_user_id) {
-        await enqueueNotification({
-          idempotencyKey: `hosting:${evt}:discord:${job.id}`,
-          domain: "hosting",
-          eventType: evt,
-          channel: "discord_dm",
-          recipientUserId: job.user_id,
-          recipientAddress: dpRows[0].discord_user_id,
-          fallbackEmail: uRows[0]?.emailVerified ? uRows[0].email : null,
-          payload,
-        })
-      }
+        await client.query(
+          `UPDATE "services"
+           SET ${srv.installed ? '"delivery_ready_notified_at" = now()' : '"delivery_install_notified_at" = now()'}
+           WHERE "id" = $1`,
+          [serviceId]
+        )
+      })
       await recordAuditLog({
         eventType: "provisioning.server_created",
         targetId: serviceId,

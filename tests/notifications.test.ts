@@ -51,6 +51,7 @@ describe("Discord embed templates", () => {
       "hosting.service_terminated": { serviceName: "Minecraft Budget — Pluto", reason: "Cancelled by customer", occurredAt: BASE_TIME },
       "hosting.install_started": { serviceName: "Minecraft Budget — Pluto", nodeLocation: "Mumbai", serviceId: "srv-789", occurredAt: BASE_TIME },
       "hosting.server_ready": { serviceName: "Minecraft Budget — Pluto", connectionAddress: "in1.hypebite.host:25565", nodeLocation: "Mumbai", serviceId: "srv-789", occurredAt: BASE_TIME },
+      "hosting.access_details_resent": { serviceName: "Minecraft Budget — Pluto", connectionAddress: "in1.hypebite.host:25565", nodeLocation: "Mumbai", serviceId: "srv-789", occurredAt: BASE_TIME },
       "hosting.install_failed": { serviceName: "Minecraft Budget — Pluto", reason: "Node capacity full", serviceId: "srv-789", occurredAt: BASE_TIME },
       "hosting.upgrade_completed": { serviceName: "Minecraft Budget — Pluto", fromPlanName: "Pluto", toPlanName: "Earth", serviceId: "srv-789", occurredAt: BASE_TIME },
       "hosting.renewal_reminder": { serviceName: "Minecraft Budget — Pluto", amountInr: 70, dueDate: "2027-01-24", serviceId: "srv-789", occurredAt: BASE_TIME },

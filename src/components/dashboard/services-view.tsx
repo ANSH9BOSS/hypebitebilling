@@ -1,7 +1,9 @@
 import { AlertTriangle, ArrowLeft, ExternalLink, Plus, RefreshCw, Server } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
+import { openPterodactylSso } from "../../lib/pterodactyl-sso"
 import { RouteLink } from "../../router"
+import { ConnectedPterodactylCard } from "./connected-pterodactyl-card"
 import { DashboardShell, type DashboardShellUser } from "./dashboard-shell"
 
 interface ServiceItem {
@@ -138,7 +140,8 @@ export function ServicesView({
           <span>Back to services</span>
         </RouteLink>
 
-        {loading ? (
+        {!loading && <ConnectedPterodactylCard onSynced={() => void load()} />}
+      {loading ? (
           <div className="h-56 animate-pulse rounded-2xl border border-border bg-card" />
         ) : error || !detail ? (
           <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-6 text-sm text-foreground">
@@ -252,6 +255,7 @@ export function ServicesView({
         </button>
       }
     >
+      {!loading && <ConnectedPterodactylCard onSynced={() => void load()} />}
       {loading ? (
         <div className="space-y-3">
           {[0, 1].map((i) => (
@@ -308,6 +312,16 @@ export function ServicesView({
                     {svc.renewal_at ? ` · Renews ${formatDate(svc.renewal_at)}` : ""}
                   </p>
                 </div>
+                {svc.panel_url && (
+                  <button
+                    type="button"
+                    onClick={() => void openPterodactylSso(svc.id)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground hover:border-silver/45"
+                  >
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                    Open Server
+                  </button>
+                )}
                 <div className="flex flex-wrap gap-2">
                   {svc.panel_url && (
                     <a

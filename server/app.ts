@@ -28,6 +28,7 @@ import { isCrawlablePolicyOrPricingPath, renderEnrichedPolicyHtml } from "./lib/
 import { ownerRouter } from "./routes/owner.ts"
 import { ownerOpsRouter } from "./routes/owner-ops.ts"
 import { cashfreeWebhookHandler, paymentsRouter } from "./routes/payments.ts"
+import { pterodactylAdminRouter, pterodactylCustomerRouter } from "./routes/pterodactyl-sync.ts"
 import { serviceMgmtRouter } from "./routes/service-management.ts"
 import { profileRouter } from "./routes/profile.ts"
 import { protectedRouter } from "./routes/protected.ts"
@@ -68,7 +69,7 @@ export function createApp() {
           frameAncestors: ["'none'"],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
-          formAction: ["'self'", "https://discord.com", "https://sandbox.cashfree.com", "https://api.cashfree.com", "https://*.cashfree.com"],
+          formAction: ["'self'", "https://discord.com", "https://panel.hypebite.host", "https://sandbox.cashfree.com", "https://api.cashfree.com", "https://*.cashfree.com"],
         },
       },
       crossOriginEmbedderPolicy: false,
@@ -163,6 +164,8 @@ export function createApp() {
   app.use("/api/admin/tickets", adminSupportRouter)
   app.use("/api/admin/automation-center", adminAutomationCenterRouter)
   app.use("/api/admin/mappings", adminMappingsRouter)
+  app.use("/api/admin/pterodactyl", pterodactylAdminRouter)
+  app.use("/api/pterodactyl", pterodactylCustomerRouter)
   app.use("/api", customerAutomationRouter)
   app.use("/api/admin", adminSelectorsRouter)
   app.use("/api/admin", adminCustomerMgmtRouter)

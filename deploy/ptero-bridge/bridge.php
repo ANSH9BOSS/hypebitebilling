@@ -33,6 +33,8 @@ $app = require $panelRoot . '/bootstrap/app.php';
 $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
 $kernel->bootstrap();
 
+require_once __DIR__.'/PanelAccess.php';
+use HypeBite\PanelAccess;
 use Illuminate\Support\Str;
 use Pterodactyl\Models\Allocation;
 use Pterodactyl\Models\Egg;
@@ -108,6 +110,26 @@ function formatServer(Server $s): array {
         'installed' => $s->status !== Server::STATUS_INSTALLING && $s->status !== Server::STATUS_INSTALL_FAILED,
         'installFailed' => $s->status === Server::STATUS_INSTALL_FAILED,
     ];
+}
+
+function formatServerEnriched(Server $s): array {
+    $base = formatServer($s);
+    $owner = $s->user;
+    $node = $s->node;
+    $loc = $node ? $node->location : null;
+    $nest = $s->nest;
+    $egg = $s->egg;
+    return array_merge($base, [
+        'ownerUsername' => $owner ? (string) $owner->username : null,
+        'ownerEmail' => $owner ? (string) $owner->email : null,
+        'ownerUuid' => $owner ? (string) $owner->uuid : null,
+        'ownerRootAdmin' => $owner ? (bool) $owner->root_admin : false,
+        'nodeName' => $node ? (string) $node->name : null,
+        'locationId' => $loc ? (int) $loc->id : null,
+        'locationShort' => $loc ? (string) $loc->short : null,
+        'nestName' => $nest ? (string) $nest->name : null,
+        'eggName' => $egg ? (string) $egg->name : null,
+    ]);
 }
 
 function handleAction(string $action, array $params, $app): array {
@@ -203,6 +225,91 @@ function handleAction(string $action, array $params, $app): array {
                 ])->values()->all(),
             ];
 
+        case 'panel.claim':
+            [$user] = PanelAccess::consume('link', (string) ($params['code'] ?? ''));
+            if (strtolower($user->email) !== strtolower((string) $params['email'])) {
+                throw new RuntimeException('Panel identity mismatch.');
+            }
+            return ['id' => (int) $user->id, 'username' => $user->username, 'email' => $user->email, 'uuid' => $user->uuid];
+
+        case 'panel.inventory':
+        case 'panel.ticket':
+            $user = PanelAccess::customer((int) ($params['id'] ?? 0), (string) ($params['email'] ?? ''));
+            if (!$user->uuid || ($params['uuid'] ?? '') !== $user->uuid) {
+                throw new RuntimeException('Verify panel ownership again.');
+            }
+            if ($action === 'panel.ticket') {
+                $identifier = (string) ($params['identifier'] ?? '');
+                $path = PanelAccess::destination($user, $identifier);
+                return [
+                    'ticket' => PanelAccess::issue('login', $user, $identifier),
+                    'destination' => $path,
+                    'expiresInSeconds' => 45,
+                ];
+            }
+            $servers = Server::with(['allocation', 'node.location', 'nest', 'egg'])
+                ->where('owner_id', $user->id)
+                ->orderBy('id')
+                ->get();
+            return [
+                'id' => (int) $user->id,
+                'uuid' => (string) $user->uuid,
+                'username' => (string) $user->username,
+                'email' => (string) $user->email,
+                'servers' => $servers->map(fn (Server $s) => formatServerEnriched($s))->values()->all(),
+            ];
+
+        case 'users.list':
+            $limit = max(1, min(500, (int) ($params['limit'] ?? 200)));
+            $offset = max(0, (int) ($params['offset'] ?? 0));
+            return [
+                'total' => User::count(),
+                'users' => User::orderBy('id')->skip($offset)->take($limit)->get()->map(fn (User $u) => [
+                    'id' => (int) $u->id,
+                    'uuid' => (string) $u->uuid,
+                    'username' => (string) $u->username,
+                    'email' => (string) $u->email,
+                    'externalId' => $u->external_id ? (string) $u->external_id : null,
+                    'rootAdmin' => (bool) $u->root_admin,
+                    'twoFactorEnabled' => (bool) $u->use_totp,
+                    'serverCount' => Server::where('owner_id', $u->id)->count(),
+                ])->values()->all(),
+            ];
+
+        case 'users.find':
+            $userId = (int) ($params['id'] ?? 0);
+            $email = strtolower(trim((string) ($params['email'] ?? '')));
+            $u = $userId > 0 ? User::find($userId) : ($email !== '' ? User::where('email', $email)->first() : null);
+            return [
+                'user' => $u ? [
+                    'id' => (int) $u->id,
+                    'uuid' => (string) $u->uuid,
+                    'username' => (string) $u->username,
+                    'email' => (string) $u->email,
+                    'externalId' => $u->external_id ? (string) $u->external_id : null,
+                    'rootAdmin' => (bool) $u->root_admin,
+                    'twoFactorEnabled' => (bool) $u->use_totp,
+                ] : null,
+            ];
+
+        case 'servers.listAll':
+            $limit = max(1, min(250, (int) ($params['limit'] ?? 200)));
+            $offset = max(0, (int) ($params['offset'] ?? 0));
+            $q = Server::with(['allocation', 'user', 'node.location', 'nest', 'egg'])->orderBy('id');
+            return [
+                'total' => Server::count(),
+                'servers' => $q->skip($offset)->take($limit)->get()
+                    ->map(fn (Server $s) => formatServerEnriched($s))->values()->all(),
+            ];
+
+        case 'servers.details':
+            $srvId = (int) ($params['serverId'] ?? 0);
+            $identifier = trim((string) ($params['identifier'] ?? ''));
+            $srv = $srvId > 0
+                ? Server::with(['allocation', 'user', 'node.location', 'nest', 'egg'])->find($srvId)
+                : ($identifier !== '' ? Server::with(['allocation', 'user', 'node.location', 'nest', 'egg'])->where('uuidShort', $identifier)->first() : null);
+            return ['server' => $srv ? formatServerEnriched($srv) : null];
+
         case 'users.findOrCreate':
             $extId = trim((string) ($params['externalId'] ?? ''));
             $email = strtolower(trim((string) ($params['email'] ?? '')));
@@ -214,12 +321,13 @@ function handleAction(string $action, array $params, $app): array {
                 $user = User::where('email', $email)->first();
             }
             if ($user) {
-                if ($extId !== '' && !$user->external_id) {
-                    $user->external_id = $extId;
-                    $user->save();
+                if ($user->root_admin || strtolower($user->email) !== $email ||
+                    ($user->external_id && $user->external_id !== $extId && ($params['verifiedUuid'] ?? '') !== $user->uuid)) {
+                    throw new RuntimeException('Panel identity requires review.');
                 }
                 return [
                     'id' => (int) $user->id,
+                    'uuid' => (string) $user->uuid,
                     'email' => (string) $user->email,
                     'username' => (string) $user->username,
                     'created' => false,
@@ -243,7 +351,7 @@ function handleAction(string $action, array $params, $app): array {
                 'id' => (int) $created->id,
                 'email' => (string) $created->email,
                 'username' => (string) $created->username,
-                'created' => true,
+                'created' => true, 'uuid' => $created->uuid,
             ];
 
         case 'servers.find':

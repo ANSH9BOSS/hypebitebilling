@@ -2,8 +2,12 @@ import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { getAutomationSettings, recordWorkerHeartbeat } from "../lib/automation.ts"
 import { findPanelServerByExternalId, getPterodactylConfig } from "../lib/pterodactyl.ts"
+import { isBridgeConfigured } from "../lib/ptero-bridge.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
+import { syncAllPterodactylInventory } from "../routes/pterodactyl-sync.ts"
+
+let lastFullInventorySyncMs = 0
 
 /**
  * Background reconciliation & Hourly Lab auto-expiration worker.
@@ -282,6 +286,16 @@ export async function runServerSyncSweep(): Promise<{
       }
     }
   })
+
+  // 4. Automatic background Pterodactyl inventory + install->ready delivery sync (every ~5 min)
+  if (isBridgeConfigured() && Date.now() - lastFullInventorySyncMs >= 5 * 60_000) {
+    lastFullInventorySyncMs = Date.now()
+    try {
+      await syncAllPterodactylInventory(null, "auto")
+    } catch {
+      // Non-fatal: bridge may be restarting during deploys; retry next sweep
+    }
+  }
 
   if (expiredHourly > 0 || discrepanciesFound > 0 || scheduledCancelsApplied > 0) {
     await recordAuditLog({

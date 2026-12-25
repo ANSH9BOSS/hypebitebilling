@@ -57,6 +57,12 @@ import { AdminAutomationCenterView } from "./automation-center-view"
 import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
 import { AdminContactInquiriesView, AdminPoliciesManager } from "./policies-admin-view"
 import {
+  AdminPterodactylAccountsView,
+  AdminPterodactylImportsView,
+  AdminPterodactylSyncView,
+  AdminPterodactylUnlinkedView,
+} from "./pterodactyl-sync-views"
+import {
   AdminAutomationView,
   AdminCouponsView,
   AdminIntegrationsView,
@@ -114,6 +120,10 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Infrastructure",
     items: [
       { label: "Pterodactyl", to: "/admin/pterodactyl", icon: Server },
+      { label: "Panel Accounts", to: "/admin/pterodactyl/accounts", icon: Users },
+      { label: "Panel Sync", to: "/admin/pterodactyl/sync", icon: RefreshCw },
+      { label: "Unlinked Servers", to: "/admin/pterodactyl/unlinked", icon: Server },
+      { label: "Imports & SSO", to: "/admin/pterodactyl/imports", icon: Layers },
       { label: "Locations", to: "/admin/locations", icon: MapPin },
       { label: "Add Location", to: "/admin/locations/create", icon: MapPin },
       { label: "Nodes", to: "/admin/nodes", icon: Cpu },
@@ -746,6 +756,14 @@ export default function AdminApp({
                 ]}
               />
             </div>
+          ) : pathname === "/admin/pterodactyl/accounts" ? (
+            <AdminPterodactylAccountsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/pterodactyl/sync" ? (
+            <AdminPterodactylSyncView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/pterodactyl/unlinked" ? (
+            <AdminPterodactylUnlinkedView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/pterodactyl/imports" ? (
+            <AdminPterodactylImportsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname.startsWith("/admin/locations") ? (
             <AdminLocationsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname.startsWith("/admin/logs") || pathname === "/admin/alerts" ? (

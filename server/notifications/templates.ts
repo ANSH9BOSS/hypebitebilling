@@ -83,6 +83,7 @@ interface EmailLayoutOptions {
     url: string
     showCopyLink?: boolean
   }
+  secondaryLinks?: Array<{ label: string; url: string }>
   footerNote?: string
   supportEmail?: string
 }
@@ -95,6 +96,7 @@ function buildDiscordEmbed(options: {
   footerText?: string
   timestamp: string
   action?: { label: string; url: string }
+  actions?: Array<{ label: string; url: string }>
   includeThumbnail?: boolean
 }): DiscordEmbedPayload {
   const toneStyle = TONE_STYLES[options.tone]
@@ -107,16 +109,17 @@ function buildDiscordEmbed(options: {
       ...(typeof field.inline === "boolean" ? { inline: field.inline } : {}),
     }))
 
-  const safeAction =
-    options.action && options.action.url.length <= DISCORD_LIMITS.buttonUrl
-      ? {
-          label: truncate(options.action.label, DISCORD_LIMITS.buttonLabel, "Open HypeBite"),
-          url: sanitizeHttpUrl(options.action.url, billingUrl("/dashboard")),
-        }
-      : undefined
+  const rawActions = options.actions && options.actions.length > 0 ? options.actions : options.action ? [options.action] : []
+  const safeActions = rawActions
+    .filter((a) => a.url && a.url.length <= DISCORD_LIMITS.buttonUrl)
+    .slice(0, 5)
+    .map((a) => ({
+      label: truncate(a.label, DISCORD_LIMITS.buttonLabel, "Open HypeBite"),
+      url: sanitizeHttpUrl(a.url, billingUrl("/dashboard")),
+    }))
 
-  // Include a readable fallback link inside the embed description when an action exists.
-  const actionLine = safeAction ? `\n\n${safeAction.label}: [${safeAction.url}](${safeAction.url})` : ""
+  // Include a readable fallback link inside the embed description for primary action.
+  const actionLine = safeActions[0] ? `\n\n${safeActions[0].label}: [${safeActions[0].url}](${safeActions[0].url})` : ""
   const description = truncate(
     neutralizeDiscordMentions(options.description + actionLine),
     DISCORD_LIMITS.description,
@@ -140,18 +143,16 @@ function buildDiscordEmbed(options: {
     ],
   }
 
-  if (safeAction) {
+  if (safeActions.length > 0) {
     payload.components = [
       {
         type: 1,
-        components: [
-          {
-            type: 2,
-            style: 5,
-            label: safeAction.label,
-            url: safeAction.url,
-          },
-        ],
+        components: safeActions.map((safeAction) => ({
+          type: 2,
+          style: 5,
+          label: safeAction.label,
+          url: safeAction.url,
+        })),
       },
     ]
   }
@@ -253,6 +254,18 @@ function buildEmailHtml(options: EmailLayoutOptions): string {
       })()
     : ""
 
+  const secondaryLinksHtml =
+    options.secondaryLinks && options.secondaryLinks.length > 0
+      ? `<p class="hb-muted" style="margin:14px 0 0;font-size:13px;line-height:1.7;color:${light.muted};">
+           ${options.secondaryLinks
+             .map(
+               (l) =>
+                 `<a href="${escapeHtml(sanitizeHttpUrl(l.url, billingUrl("/dashboard")))}" class="hb-link" style="color:${light.link};text-decoration:underline;margin-right:12px;">${escapeHtml(l.label)}</a>`
+             )
+             .join("")}
+         </p>`
+      : ""
+
   const footerNoteHtml = options.footerNote
     ? `<p class="hb-subtle" style="margin:18px 0 0;font-size:12.5px;line-height:1.5;color:${light.subtle};">${escapeHtml(options.footerNote)}</p>`
     : ""
@@ -323,6 +336,7 @@ function buildEmailHtml(options: EmailLayoutOptions): string {
                 ${noticeHtml}
                 ${rowsHtml}
                 ${ctaHtml}
+                ${secondaryLinksHtml}
                 ${footerNoteHtml}
                 <hr class="hb-hr" style="border:none;border-top:1px solid ${light.divider};margin:28px 0 16px;" />
                 <p class="hb-subtle" style="margin:0 0 6px;font-size:12px;line-height:1.5;color:${light.subtle};">
@@ -376,6 +390,13 @@ function buildEmailText(options: EmailLayoutOptions): string {
     parts.push(`${options.cta.label}: ${safeUrl}`, "")
   }
 
+  if (options.secondaryLinks && options.secondaryLinks.length > 0) {
+    for (const l of options.secondaryLinks) {
+      parts.push(`${l.label}: ${sanitizeHttpUrl(l.url, billingUrl("/dashboard"))}`)
+    }
+    parts.push("")
+  }
+
   if (options.footerNote) {
     parts.push(options.footerNote, "")
   }
@@ -402,6 +423,48 @@ function resolveInvoiceActionUrl(payload: Record<string, unknown>, invoiceNumber
     ? billingUrl(`/invoices/${encodeURIComponent(invoiceNumber)}`)
     : billingUrl("/invoices")
   return sanitizeHttpUrl(payload.invoiceUrl ?? payload.url, fallback)
+}
+
+function panelAccess(payload: Record<string, unknown>) {
+  const username = pickText(payload, ["panelUsername"])
+  const email = pickText(payload, ["panelEmail"])
+  if (!username || !email) return []
+  return [
+    { label: "Panel username", value: username },
+    { label: "Login email", value: email },
+    { label: "Password", value: "Use your panel password. For first access or a reset, choose Forgot Password on the panel login page and check your email." },
+  ]
+}
+
+function buildDeliveryDetails(payload: Record<string, unknown>) {
+  const planName = pickText(payload, ["planName"])
+  const resources = [
+    pickText(payload, ["ramText"]),
+    pickText(payload, ["cpuText"]),
+    pickText(payload, ["storageText"]),
+  ].filter(Boolean).join(" · ")
+  const software = pickText(payload, ["software"])
+  const address = pickText(payload, ["connectionAddress", "address"])
+  const location = pickText(payload, ["nodeLocation", "location"])
+  const activatedAt = formatDateOnly(payload.activatedAt)
+  const expiresAt = formatDateOnly(payload.expiresAt)
+  const serviceId = pickText(payload, ["serviceId"])
+  return { planName, resources, software, address, location, activatedAt, expiresAt, serviceId }
+}
+
+function buildDeliveryActions(payload: Record<string, unknown>, fallbackUrl: string) {
+  const panelUrl = sanitizeHttpUrl(payload.serviceUrl, fallbackUrl)
+  const resetUrl = sanitizeHttpUrl(payload.resetPasswordUrl, "https://panel.hypebite.host/auth/password")
+  const manageUrl = sanitizeHttpUrl(payload.manageUrl, billingUrl("/dashboard/services"))
+  const renewUrl = sanitizeHttpUrl(payload.renewUrl, manageUrl)
+  const supportUrl = sanitizeHttpUrl(payload.supportUrl, billingUrl("/dashboard/support"))
+  return [
+    { label: "Open Server Panel", url: panelUrl },
+    { label: "Set or Reset Password", url: resetUrl },
+    { label: "Manage Subscription", url: manageUrl },
+    { label: "Renew Server", url: renewUrl },
+    { label: "Contact Support", url: supportUrl },
+  ]
 }
 
 function resolveServiceActionUrl(payload: Record<string, unknown>): string {
@@ -444,6 +507,7 @@ export const SUPPORTED_DISCORD_EVENTS = [
   "hosting.service_terminated",
   "hosting.install_started",
   "hosting.server_ready",
+  "hosting.access_details_resent",
   "hosting.install_failed",
   "hosting.upgrade_completed",
   "hosting.renewal_reminder",
@@ -472,6 +536,7 @@ export const SUPPORTED_EMAIL_EVENTS = [
   "hosting.service_terminated",
   "hosting.install_started",
   "hosting.server_ready",
+  "hosting.access_details_resent",
   "hosting.install_failed",
   "hosting.upgrade_completed",
   "hosting.renewal_reminder",
@@ -760,41 +825,59 @@ export function renderDiscordDm(eventType: string, payload: Record<string, unkno
 
     case "hosting.install_started": {
       const service = buildPlanLabel(payload) ?? "Hosting Service"
-      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const d = buildDeliveryDetails(payload)
       const url = resolveServiceActionUrl(payload)
+      const actions = buildDeliveryActions(payload, url)
 
       return buildDiscordEmbed({
         tone: "info",
         title: "Server installation started",
-        description: `We started installing ${service}. You will receive another update as soon as it is ready.`,
+        description: `We started installing ${service}. Open the panel to follow installation progress.`,
         fields: [
           { name: "Service", value: service, inline: false },
+          ...(d.planName ? [{ name: "Plan", value: d.planName, inline: true }] : []),
           { name: "Status", value: "Installing", inline: true },
-          ...(nodeLocation ? [{ name: "Location", value: nodeLocation, inline: true }] : []),
+          ...(d.location ? [{ name: "Location", value: d.location, inline: true }] : []),
+          ...(d.resources ? [{ name: "Resources", value: d.resources, inline: false }] : []),
+          ...(d.software ? [{ name: "Software", value: d.software, inline: true }] : []),
+          ...(d.address ? [{ name: "Address", value: d.address, inline: true }] : []),
+          ...(d.activatedAt ? [{ name: "Activation date", value: d.activatedAt, inline: true }] : []),
+          ...(d.expiresAt ? [{ name: "Expiration date", value: d.expiresAt, inline: true }] : []),
+          ...panelAccess(payload).map(({ label, value }) => ({ name: label, value, inline: false })),
         ],
-        action: { label: "View progress", url },
+        actions,
         footerText: "HypeBite Hosting",
         timestamp: time.iso,
       })
     }
 
-    case "hosting.server_ready": {
+    case "hosting.server_ready":
+    case "hosting.access_details_resent": {
       const service = buildPlanLabel(payload) ?? "Hosting Service"
-      const address = pickText(payload, ["connectionAddress", "address"])
-      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
+      const d = buildDeliveryDetails(payload)
       const url = resolveServiceActionUrl(payload)
+      const actions = buildDeliveryActions(payload, url)
+      const resent = eventType === "hosting.access_details_resent"
 
       return buildDiscordEmbed({
         tone: "success",
-        title: "Server is ready",
-        description: `${service} finished installing and is ready to manage.`,
+        title: resent ? "Your server access details" : "Server is ready",
+        description: resent
+          ? `Here are the latest access details for ${service}.`
+          : `${service} finished installing and is ready to manage.`,
         fields: [
           { name: "Service", value: service, inline: false },
+          ...(d.planName ? [{ name: "Plan", value: d.planName, inline: true }] : []),
           { name: "Status", value: "Ready", inline: true },
-          ...(nodeLocation ? [{ name: "Location", value: nodeLocation, inline: true }] : []),
-          ...(address ? [{ name: "Address", value: address, inline: false }] : []),
+          ...(d.location ? [{ name: "Location", value: d.location, inline: true }] : []),
+          ...(d.resources ? [{ name: "Resources", value: d.resources, inline: false }] : []),
+          ...(d.software ? [{ name: "Software", value: d.software, inline: true }] : []),
+          ...(d.address ? [{ name: "Address", value: d.address, inline: true }] : []),
+          ...(d.activatedAt ? [{ name: "Activation date", value: d.activatedAt, inline: true }] : []),
+          ...(d.expiresAt ? [{ name: "Expiration date", value: d.expiresAt, inline: true }] : []),
+          ...panelAccess(payload).map(({ label, value }) => ({ name: label, value, inline: false })),
         ],
-        action: { label: "Manage server", url },
+        actions,
         footerText: "HypeBite Hosting",
         timestamp: time.iso,
       })
@@ -1465,10 +1548,10 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
 
     case "hosting.install_started": {
       const service = buildPlanLabel(payload) ?? "Hosting Service"
-      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
-      const serviceId = pickText(payload, ["serviceId"])
+      const d = buildDeliveryDetails(payload)
       const name = pickText(payload, ["customerName", "name"])
       const url = resolveServiceActionUrl(payload)
+      const actions = buildDeliveryActions(payload, url)
 
       return renderEmailLayout(`Installation started — ${service}`, {
         tone: "info",
@@ -1477,44 +1560,69 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
         heading: "Server installation started",
         greeting: name ? `Hi ${name},` : undefined,
         paragraphs: [
-          `We started setting up ${service}. We will notify you as soon as installation finishes and your server is ready.`,
+          `We started setting up ${service}. Open the panel to follow installation progress. We will send another message as soon as it is ready.`,
         ],
         rows: [
+          ...(name ? [{ label: "Customer", value: name }] : []),
           { label: "Service", value: service },
-          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
-          ...(nodeLocation ? [{ label: "Location", value: nodeLocation }] : []),
+          ...(d.planName ? [{ label: "Plan", value: d.planName }] : []),
+          ...(d.resources ? [{ label: "Resources", value: d.resources }] : []),
+          ...(d.address ? [{ label: "Connection address", value: d.address, monospace: true }] : []),
+          ...(d.location ? [{ label: "Location", value: d.location }] : []),
+          ...(d.software ? [{ label: "Software", value: d.software }] : []),
+          ...(d.activatedAt ? [{ label: "Activation date", value: d.activatedAt }] : []),
+          ...(d.expiresAt ? [{ label: "Expiration date", value: d.expiresAt }] : []),
+          ...(d.serviceId ? [{ label: "Service ID", value: d.serviceId, monospace: true }] : []),
           { label: "Status", value: "Installing" },
+          ...panelAccess(payload),
         ],
-        cta: { label: "View progress", url },
+        cta: { label: actions[0].label, url: actions[0].url, showCopyLink: true },
+        secondaryLinks: actions.slice(1),
       })
     }
 
-    case "hosting.server_ready": {
+    case "hosting.server_ready":
+    case "hosting.access_details_resent": {
       const service = buildPlanLabel(payload) ?? "Hosting Service"
-      const address = pickText(payload, ["connectionAddress", "address"])
-      const nodeLocation = pickText(payload, ["nodeLocation", "location"])
-      const serviceId = pickText(payload, ["serviceId"])
+      const d = buildDeliveryDetails(payload)
       const name = pickText(payload, ["customerName", "name"])
       const url = resolveServiceActionUrl(payload)
+      const actions = buildDeliveryActions(payload, url)
+      const resent = eventType === "hosting.access_details_resent"
 
-      return renderEmailLayout(`Your server is ready — ${service}`, {
-        tone: "success",
-        statusLabel: "Ready",
-        preheader: `${service} finished installing and is ready to manage.`,
-        heading: "Your server is ready",
-        greeting: name ? `Hi ${name},` : undefined,
-        paragraphs: [
-          `${service} finished installing and is ready to use from your dashboard.`,
-        ],
-        rows: [
-          { label: "Service", value: service },
-          ...(serviceId ? [{ label: "Service ID", value: serviceId, monospace: true }] : []),
-          ...(nodeLocation ? [{ label: "Location", value: nodeLocation }] : []),
-          ...(address ? [{ label: "Connection address", value: address, monospace: true }] : []),
-          { label: "Status", value: "Ready" },
-        ],
-        cta: { label: "Manage server", url },
-      })
+      return renderEmailLayout(
+        resent ? `Server access details — ${service}` : `Your server is ready — ${service}`,
+        {
+          tone: "success",
+          statusLabel: "Ready",
+          preheader: resent
+            ? `Access details for ${service}.`
+            : `${service} finished installing and is ready to manage.`,
+          heading: resent ? "Your server access details" : "Your server is ready",
+          greeting: name ? `Hi ${name},` : undefined,
+          paragraphs: [
+            resent
+              ? `Here are the current access details for ${service}. Use the panel button below to open your server directly.`
+              : `${service} finished installing and is ready to use from your dashboard and Pterodactyl panel.`,
+          ],
+          rows: [
+            ...(name ? [{ label: "Customer", value: name }] : []),
+            { label: "Service", value: service },
+            ...(d.planName ? [{ label: "Plan", value: d.planName }] : []),
+            ...(d.resources ? [{ label: "Resources", value: d.resources }] : []),
+            ...(d.address ? [{ label: "Connection address", value: d.address, monospace: true }] : []),
+            ...(d.location ? [{ label: "Location", value: d.location }] : []),
+            ...(d.software ? [{ label: "Software", value: d.software }] : []),
+            ...(d.activatedAt ? [{ label: "Activation date", value: d.activatedAt }] : []),
+            ...(d.expiresAt ? [{ label: "Expiration date", value: d.expiresAt }] : []),
+            ...(d.serviceId ? [{ label: "Service ID", value: d.serviceId, monospace: true }] : []),
+            { label: "Status", value: "Ready" },
+            ...panelAccess(payload),
+          ],
+          cta: { label: actions[0].label, url: actions[0].url, showCopyLink: true },
+          secondaryLinks: actions.slice(1),
+        }
+      )
     }
 
     case "hosting.install_failed": {

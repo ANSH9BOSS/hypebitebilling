@@ -588,6 +588,13 @@ export function AuthPage({
                     Skip for now
                   </RouteLink>
                 </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Already have a HypeBite Panel account? Sign in above, then connect it securely in{" "}
+                  <a href="https://panel.hypebite.host/hypebite/link" target="_blank" rel="noopener noreferrer" className="underline text-silver hover:text-foreground">
+                    Services → Link Existing Panel Account
+                  </a>
+                  .
+                </p>
                 {storefrontApi.isPreviewMode && (
                   <p className="text-[11px] text-muted-foreground/80">
                     Preview mode: enter any valid email and password to continue.
@@ -689,6 +696,13 @@ export function AuthPage({
               >
                 Sign in
               </button>
+            </p>
+            <p className="mt-2.5 text-center text-[11px] text-muted-foreground">
+              Already have a HypeBite Panel account? Create your billing account with the same verified email, then link it in{" "}
+              <a href="https://panel.hypebite.host/hypebite/link" target="_blank" rel="noopener noreferrer" className="underline text-silver hover:text-foreground">
+                Services → Link Existing Panel Account
+              </a>
+              .
             </p>
           </div>
         )}

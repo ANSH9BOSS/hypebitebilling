@@ -110,3 +110,44 @@ describe("Hosting lifecycle notification templates", () => {
     expect(email.text).toContain("in1.hypebite.host:25565")
   })
 })
+
+describe("Panel access after server creation", () => {
+  it.each(["hosting.install_started", "hosting.server_ready", "hosting.access_details_resent"])("links directly to the server and includes full delivery actions for %s", event => {
+    const payload = {
+      customerName: "Ansh Test",
+      planName: "Pluto",
+      ramText: "2 GB RAM",
+      cpuText: "100% CPU (1 vCore)",
+      storageText: "10 GB NVMe",
+      connectionAddress: "in1.hypebite.host:25565",
+      location: "Delhi",
+      software: "Paper (1.21)",
+      activatedAt: "2026-12-25T10:00:00.000Z",
+      expiresAt: "2027-01-25T10:00:00.000Z",
+      serviceUrl: "https://panel.hypebite.host/server/a1b2c3d4",
+      resetPasswordUrl: "https://panel.hypebite.host/auth/password",
+      manageUrl: "https://billing.hypebite.host/dashboard/services/svc-1",
+      renewUrl: "https://billing.hypebite.host/dashboard/services/svc-1/billing",
+      supportUrl: "https://billing.hypebite.host/dashboard/support",
+      panelUsername: "test-owner",
+      panelEmail: "owner@example.org",
+      password: "never-send-this",
+    }
+    const dm = renderDiscordDm(event, payload)
+    const email = renderEmail(event, payload)
+    expect(dm.components?.[0].components[0].url).toBe(payload.serviceUrl)
+    expect(dm.components?.[0].components.length).toBe(5)
+    for (const body of [JSON.stringify(dm), email.text, email.html]) {
+      expect(body).toContain(payload.serviceUrl)
+      expect(body).toContain(payload.panelUsername)
+      expect(body).toContain(payload.panelEmail)
+      expect(body).toContain("Open Server Panel")
+      expect(body).toContain("Set or Reset Password")
+      expect(body).toContain("Manage Subscription")
+      expect(body).toContain("Renew Server")
+      expect(body).toContain("Contact Support")
+      expect(body).toContain("Forgot Password")
+      expect(body).not.toContain(payload.password)
+    }
+  })
+})

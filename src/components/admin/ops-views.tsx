@@ -182,6 +182,15 @@ export function AdminServersView({
     else onNotify(String((r.data as { error?: string })?.error ?? "Action failed."), true)
   }
 
+  const resendAccess = async (id: string) => {
+    const r = await apiJson<{ ok: boolean; emailQueued?: boolean; discordQueued?: boolean }>(
+      `/api/admin/pterodactyl/servers/${encodeURIComponent(id)}/resend-access`,
+      { method: "POST" }
+    )
+    if (r.ok) onNotify("Server access details queued for customer delivery.")
+    else onNotify(String((r.data as { error?: string })?.error ?? "Could not resend access details."), true)
+  }
+
   return (
     <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -210,11 +219,20 @@ export function AdminServersView({
                   <td className="py-2.5 pr-3"><span className={`rounded-full border px-2 py-0.5 text-[10px] uppercase ${badge(s.billing_status)}`}>{String(s.billing_status ?? "—")}</span></td>
                   <td className="py-2.5 pr-3"><span className={`rounded-full border px-2 py-0.5 text-[10px] uppercase ${badge(s.status)}`}>{String(s.status)}</span></td>
                   <td className="py-2.5 pr-3">
-                    {s.status === "suspended" ? (
-                      <button type="button" onClick={() => void toggle(String(s.id), "restore")} className="rounded-lg border border-success/40 px-2.5 py-1 text-[11px] text-success">Restore</button>
-                    ) : (
-                      <button type="button" onClick={() => void toggle(String(s.id), "suspend")} className="rounded-lg border border-destructive/40 px-2.5 py-1 text-[11px] text-destructive">Suspend</button>
-                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void resendAccess(String(s.id))}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-[11px] text-foreground hover:border-silver/45"
+                      >
+                        <Mail className="size-3" /> Resend Server Access Details
+                      </button>
+                      {s.status === "suspended" ? (
+                        <button type="button" onClick={() => void toggle(String(s.id), "restore")} className="rounded-lg border border-success/40 px-2.5 py-1 text-[11px] text-success">Restore</button>
+                      ) : (
+                        <button type="button" onClick={() => void toggle(String(s.id), "suspend")} className="rounded-lg border border-destructive/40 px-2.5 py-1 text-[11px] text-destructive">Suspend</button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
