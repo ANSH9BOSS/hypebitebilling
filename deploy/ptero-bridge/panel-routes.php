@@ -60,8 +60,8 @@ Route::middleware(['throttle:15,1'])->prefix('hypebite')->group(function () {
 
     // Only this cross-origin POST accepts a short-lived, single-use ticket in place of a Laravel CSRF token.
     Route::post('/enter', function (Request $request) {
-        $allowedOrigins = ['https://billing.hypebite.host'];
         $origin = (string) $request->headers->get('Origin', '');
+        $allowedOrigins = ['https://billing.hypebite.host', 'null', ''];
         if (!in_array($origin, $allowedOrigins, true)) {
             Log::warning('hypebite.sso.origin_denied', ['origin' => $origin, 'ip' => $request->ip()]);
             return redirect('/auth/login', 303)->header('Cache-Control', 'private, no-store');
@@ -71,7 +71,7 @@ Route::middleware(['throttle:15,1'])->prefix('hypebite')->group(function () {
             [$user, $identifier] = PanelAccess::consume('login', (string) $request->request->get('ticket', ''));
             $path = PanelAccess::destination($user, $identifier);
         } catch (Throwable $e) {
-            Log::warning('hypebite.sso.ticket_rejected', ['reason' => substr($e->getMessage(), 0, 120), 'ip' => $request->ip()]);
+            Log::warning('hypebite.sso.ticket_rejected', ['reason' => substr($e->getMessage(), 0, 120), 'origin' => $origin, 'ip' => $request->ip()]);
             return response(
                 '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Panel access expired</title>'
                 .'<style>body{margin:0;background:#0a0a0c;color:#f4f4f5;font-family:system-ui,sans-serif;display:grid;min-height:100vh;place-items:center;padding:24px}'
@@ -89,6 +89,7 @@ Route::middleware(['throttle:15,1'])->prefix('hypebite')->group(function () {
                 Log::warning('hypebite.sso.account_mismatch', ['expected' => (int) $user->id, 'actual' => (int) $guard->id()]);
                 abort(403, 'Sign out of the other panel account before opening this server.');
             }
+            Log::info('hypebite.sso.already_signed_in', ['panel_user_id' => (int) $user->id, 'dest' => $path]);
         } else {
             // Preserve Pterodactyl MFA / 2FA enforcement — never bypass TOTP via SSO.
             if ($user->use_totp || (int) config('pterodactyl.auth.2fa_required', 0) >= 2) {
@@ -96,9 +97,9 @@ Route::middleware(['throttle:15,1'])->prefix('hypebite')->group(function () {
                 return redirect()->guest('/auth/login')->header('Cache-Control', 'private, no-store');
             }
             $request->session()->invalidate();
-            $guard->login($user, false);
+            $guard->login($user, true);
             $request->session()->regenerate();
-            Log::info('hypebite.sso.login_ok', ['panel_user_id' => (int) $user->id, 'dest' => $path, 'ip' => $request->ip()]);
+            Log::info('hypebite.sso.login_ok', ['panel_user_id' => (int) $user->id, 'dest' => $path, 'origin' => $origin, 'ip' => $request->ip()]);
         }
 
         return redirect($path, 303)
