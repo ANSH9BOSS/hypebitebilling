@@ -13,6 +13,7 @@ import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/se
 import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
 import { loadUserProfile, toBillingSnapshot } from "./profile.ts"
+import { checkLocationAvailabilityForOrder } from "./locations-logging.ts"
 import type {
   HostingLocation,
   InvoiceLineItem,
@@ -126,7 +127,7 @@ storefrontRouter.get("/catalog", (_req, res) => {
 })
 
 // POST /api/storefront/quotes — Server-authoritative integer-paise quote
-storefrontRouter.post("/quotes", quoteLimiter, (req, res) => {
+storefrontRouter.post("/quotes", quoteLimiter, async (req, res) => {
   const schema = z.object({
     selection: z.unknown(),
     location: z.string(),
@@ -144,7 +145,23 @@ storefrontRouter.post("/quotes", quoteLimiter, (req, res) => {
       parsed.data.location,
       parsed.data.expectedTotalPaise
     )
-    res.json(computed.quote)
+    const sel = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string }
+    const locCheck = await checkLocationAvailabilityForOrder(getPool(), {
+      location: computed.quote.location,
+      productKind: sel.kind ?? computed.productKind,
+      planId: sel.planId ?? computed.planId,
+      tier: sel.tier,
+    })
+    if (!locCheck.allowed) {
+      res.json({
+        ...computed.quote,
+        unavailable: true,
+        unavailableReason: locCheck.reason,
+        availableLocations: locCheck.availableLocations,
+      })
+      return
+    }
+    res.json({ ...computed.quote, availableLocations: locCheck.availableLocations })
   } catch (err) {
     if (err instanceof QuoteValidationError) {
       res.status(err.status).json({ error: err.message, code: err.code })
@@ -216,6 +233,22 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
       error: "The plan price has changed since your quote loaded. Review the updated total before continuing.",
       code: "PRICE_CHANGED",
       quote: computed.quote,
+    })
+    return
+  }
+
+  const selForLoc = computed.canonicalSelection as { kind?: string; planId?: string; tier?: string }
+  const locAvail = await checkLocationAvailabilityForOrder(getPool(), {
+    location: computed.quote.location,
+    productKind: selForLoc.kind ?? computed.productKind,
+    planId: selForLoc.planId ?? computed.planId,
+    tier: selForLoc.tier,
+  })
+  if (!locAvail.allowed) {
+    res.status(409).json({
+      error: locAvail.reason || `${computed.quote.location} is temporarily unavailable for new orders.`,
+      code: "LOCATION_UNAVAILABLE",
+      availableLocations: locAvail.availableLocations,
     })
     return
   }

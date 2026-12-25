@@ -87,6 +87,19 @@ export function CheckoutPage({
   onInvoiceCreated,
 }: CheckoutPageProps) {
   const [location, setLocation] = React.useState<HostingLocation>("Mumbai")
+  const [availableLocs, setAvailableLocs] = React.useState<
+    Array<{
+      id: string
+      slug: string
+      name: string
+      flag: string
+      status: string
+      selectable: boolean
+      publicMessage: string
+      priceAdjustType: "none" | "fixed_paise" | "percent"
+      priceAdjustValue: number
+    }>
+  >([])
   const [quote, setQuote] = React.useState<QuoteResponse | null>(null)
   const [quoteLoading, setQuoteLoading] = React.useState(false)
   const [quoteError, setQuoteError] = React.useState<string | null>(null)
@@ -101,6 +114,25 @@ export function CheckoutPage({
     address: string
     missingFields: string[]
   } | null>(null)
+
+  React.useEffect(() => {
+    if (!order || storefrontApi.isPreviewMode) return
+    let active = true
+    const params = new URLSearchParams({
+      productKind: order.kind,
+      planId: order.planId,
+    })
+    if ("tier" in order && order.tier) params.set("tier", order.tier)
+    if ("ramGb" in order && typeof order.ramGb === "number") params.set("ramGb", String(order.ramGb))
+    void (async () => {
+      const res = await apiJson<{ items: typeof availableLocs }>(`/api/checkout/locations?${params.toString()}`)
+      if (!active || !res.ok || !Array.isArray(res.data.items) || res.data.items.length === 0) return
+      setAvailableLocs(res.data.items)
+    })()
+    return () => {
+      active = false
+    }
+  }, [order?.kind, order?.planId])
 
   React.useEffect(() => {
     if (!user || storefrontApi.isPreviewMode) {
@@ -432,14 +464,67 @@ export function CheckoutPage({
               Node availability is checked live when fetching your quote.
             </p>
             <div className="mt-4">
-              <OrbitalTabs
-                ariaLabel="Preferred hosting location"
-                layoutId="checkout-location-ring"
-                size="sm"
-                value={location}
-                onChange={setLocation}
-                options={HOSTING_LOCATIONS.map((loc) => ({ value: loc, label: loc }))}
-              />
+              {availableLocs.length > 0 ? (
+                <div className="grid gap-2.5 sm:grid-cols-3" role="radiogroup" aria-label="Preferred hosting location">
+                  {availableLocs.map((loc) => {
+                    const selected = location.toLowerCase() === loc.name.toLowerCase() || location.toLowerCase() === loc.slug.toLowerCase()
+                    const adjLabel =
+                      loc.priceAdjustType === "fixed_paise" && loc.priceAdjustValue !== 0
+                        ? `${loc.priceAdjustValue > 0 ? "+" : ""}₹${Math.round(loc.priceAdjustValue / 100)}`
+                        : loc.priceAdjustType === "percent" && loc.priceAdjustValue !== 0
+                          ? `${loc.priceAdjustValue > 0 ? "+" : ""}${loc.priceAdjustValue}%`
+                          : null
+                    return (
+                      <button
+                        key={loc.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={!loc.selectable}
+                        onClick={() => setLocation(loc.name as HostingLocation)}
+                        className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${
+                          selected
+                            ? "border-silver bg-accent text-foreground"
+                            : loc.selectable
+                              ? "border-border bg-surface-subtle text-foreground hover:border-silver/45"
+                              : "cursor-not-allowed border-border/60 bg-surface-subtle/50 text-muted-foreground opacity-70"
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="text-sm font-semibold">
+                            <span className="mr-1.5" aria-hidden="true">{loc.flag}</span>
+                            {loc.name}
+                          </span>
+                          {adjLabel && (
+                            <span className="font-mono text-[10px] text-silver">{adjLabel}</span>
+                          )}
+                        </div>
+                        <span
+                          className={`mt-1 text-[10px] font-semibold uppercase tracking-wider ${
+                            loc.selectable ? "text-success" : "text-warning"
+                          }`}
+                        >
+                          {loc.selectable ? "Available" : loc.status.replaceAll("_", " ")}
+                        </span>
+                        {!loc.selectable && loc.publicMessage && (
+                          <span className="mt-1 text-[11px] leading-snug text-muted-foreground">
+                            {loc.publicMessage}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <OrbitalTabs
+                  ariaLabel="Preferred hosting location"
+                  layoutId="checkout-location-ring"
+                  size="sm"
+                  value={location}
+                  onChange={setLocation}
+                  options={HOSTING_LOCATIONS.map((loc) => ({ value: loc, label: loc }))}
+                />
+              )}
             </div>
           </section>
 

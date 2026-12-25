@@ -48,6 +48,7 @@ import {
   AdminProductsManager,
   AdminSectionManager,
 } from "./cms-catalog-views"
+import { AdminLocationsManager, AdminLogsManager } from "./locations-logging-views"
 
 interface NavItem {
   label: string
@@ -94,6 +95,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Pterodactyl", to: "/admin/pterodactyl", icon: Server },
       { label: "Locations", to: "/admin/locations", icon: MapPin },
+      { label: "Add Location", to: "/admin/locations/create", icon: MapPin },
       { label: "Nodes", to: "/admin/nodes", icon: Cpu },
       { label: "Nests", to: "/admin/nests", icon: Box },
       { label: "Eggs", to: "/admin/eggs", icon: Box },
@@ -148,6 +150,9 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Security", to: "/admin/security", icon: Lock },
       { label: "Sessions", to: "/admin/sessions", icon: KeyRound },
       { label: "Audit Logs", to: "/admin/logs", icon: FileText },
+      { label: "Live Log SSE", to: "/admin/logs/live", icon: Activity },
+      { label: "Security Alerts", to: "/admin/alerts", icon: Bell },
+      { label: "Log Settings", to: "/admin/logs/settings", icon: Settings },
     ],
   },
   {
@@ -294,6 +299,8 @@ export default function AdminApp({
     if (pathname === "/admin/logs") return `/api/admin/activity?limit=60`
     if (pathname === "/admin/customers") return `/api/admin/customers${globalSearch ? `?q=${encodeURIComponent(globalSearch)}` : ""}`
     if (pathname.startsWith("/admin/website")) return `/api/admin/website`
+    if (pathname.startsWith("/admin/locations")) return `/api/admin/locations`
+    if (pathname.startsWith("/admin/logs") || pathname === "/admin/alerts") return `/api/admin/logs`
     const map: Record<string, string> = {
       "/admin/activity": "/api/admin/activity",
       "/admin/owners": "/api/admin/owners",
@@ -715,6 +722,10 @@ export default function AdminApp({
                 ]}
               />
             </div>
+          ) : pathname.startsWith("/admin/locations") ? (
+            <AdminLocationsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname.startsWith("/admin/logs") || pathname === "/admin/alerts" ? (
+            <AdminLogsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/hero" ? (
             <AdminHeroEditor onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/announcements" ? (

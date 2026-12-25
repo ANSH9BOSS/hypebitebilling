@@ -684,6 +684,42 @@ apiV1Router.post("/invoices", invoiceLimiter, requireOnboardingComplete, async (
         })
       }
 
+      // 3a. Enforce dynamic billing_locations toggles + product-level matrix overrides (server-authoritative!)
+      const { rows: blRows } = await client.query<{
+        id: string
+        enabled: boolean
+        accept_new_orders: boolean
+        maintenance_mode: boolean
+        public_message: string
+      }>(
+        `SELECT "id","enabled","accept_new_orders","maintenance_mode","public_message"
+         FROM "billing_locations" WHERE lower("name") = lower($1) OR lower("slug") = lower($1) LIMIT 1`,
+        [q.location]
+      )
+      if (blRows[0]) {
+        const bl = blRows[0]
+        if (!bl.enabled || !bl.accept_new_orders || bl.maintenance_mode) {
+          throw Object.assign(
+            new Error(bl.public_message || `${q.location} is temporarily unavailable for new orders.`),
+            { status: 409, code: "LOCATION_UNAVAILABLE" }
+          )
+        }
+        const { rows: ruleBlk } = await client.query(
+          `SELECT 1 FROM "location_product_rules"
+           WHERE "location_id" = $1 AND "enabled" = false AND (
+             ("scope_type" = 'product' AND "scope_key" = $2) OR
+             ("scope_type" = 'plan' AND "scope_key" = $3)
+           ) LIMIT 1`,
+          [bl.id, q.product_kind, q.plan_id]
+        )
+        if (ruleBlk.length > 0) {
+          throw Object.assign(
+            new Error(`This plan is currently unavailable in ${q.location}.`),
+            { status: 409, code: "LOCATION_UNAVAILABLE" }
+          )
+        }
+      }
+
       // 3. Revalidate live catalog availability, Owner sales switches & mapping availability
       const { rows: availBlocks } = await client.query<{ scope_type: string; scope_key: string }>(
         `SELECT "scope_type", "scope_key" FROM "sales_availability"
