@@ -18,7 +18,7 @@
   - Pterodactyl local bridge code (`/opt/hypebite-billing/deploy/`)
 - **Secrets Archive** (stored **separately**, root-only `0600`, **never** downloadable from the Admin Panel):
   - `/opt/hypebite-billing/.env`
-  - `/opt/hypebite-billing/deploy/ptero-bridge/bridge.token`
+  - `/etc/hypebite-ptero-bridge/bridge.token`
 
 ### NOT Covered by Billing Backups
 > **Important:** Customer game-server files (Minecraft worlds, plugins, bot source code, container volumes) live on **Pterodactyl Wings nodes** and are **NOT** included in billing PostgreSQL backups. Configure separate node/Wings volume backups (or Pterodactyl panel S3/local backup limits) for customer server data.

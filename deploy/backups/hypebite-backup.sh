@@ -139,6 +139,7 @@ backup_config_and_secrets() {
       /etc/systemd/system/pteroq.service \
       /etc/cron.d/ \
       /opt/hypebite-billing/deploy/ \
+      /opt/hypebite-ptero-bridge/ \
       2>/dev/null \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -salt -pass "file:${KEY_FILE}" -out "$cfg_path"; then
     sha="$(sha256sum "$cfg_path" | awk '{print $1}')"
@@ -161,7 +162,7 @@ backup_config_and_secrets() {
   # Secrets archive stored SEPARATELY (root-only 0600, never exposed in dashboard downloads)
   t0="$(date +%s%3N)"
   sudo -u postgres psql -d "$DB_NAME" -c "INSERT INTO backup_runs (id,tier,filename,encrypted,status,started_at) VALUES ('${sec_id}','secrets','${sec_name}',true,'running',now());" >/dev/null
-  if tar -czf - "$ENV_FILE" /opt/hypebite-billing/deploy/ptero-bridge/bridge.token 2>/dev/null \
+  if tar -czf - "$ENV_FILE" /etc/hypebite-ptero-bridge/bridge.token 2>/dev/null \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -salt -pass "file:${KEY_FILE}" -out "$sec_path"; then
     sha="$(sha256sum "$sec_path" | awk '{print $1}')"
     printf '%s  %s\n' "$sha" "$sec_name" > "${sec_path}.sha256"
