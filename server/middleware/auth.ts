@@ -133,7 +133,7 @@ export function requireRecentAuth(req: Request, res: Response, next: NextFunctio
   }
   if (!isSessionRecent(req.authCtx)) {
     res.status(403).json({
-      error: "Please confirm your password or sign in again before changing your linked Discord account.",
+      error: "Please confirm your password to continue with this sensitive action.",
       code: "RECENT_AUTH_REQUIRED",
       maxAgeSeconds: config.RECENT_AUTH_WINDOW_SECONDS,
     })

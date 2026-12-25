@@ -20,6 +20,7 @@ import {
 import { computeHourlyLabTotalPaise, formatINR } from "../../catalog/pricing"
 import type { MinecraftTierId } from "../../catalog/types"
 import { RouteLink } from "../../router"
+import { usePublicLive } from "../../hooks/use-public-live"
 import { useTheme } from "../../theme"
 import { DiscordIcon } from "../brand"
 import { HeatmapLogo } from "../ui/heatmap-logo"
@@ -232,7 +233,7 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
     homepage_banner_text?: string
   } | null>(null)
 
-  React.useEffect(() => {
+  const loadLiveHero = React.useCallback(() => {
     void fetch("/api/public/hero")
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { hero?: typeof liveHero } | null) => {
@@ -240,6 +241,10 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
       })
       .catch(() => {})
   }, [])
+  React.useEffect(() => {
+    loadLiveHero()
+  }, [loadLiveHero])
+  usePublicLive(["hero", "sections", "settings"], loadLiveHero)
 
   const labTierMeta = MINECRAFT_TIERS[labTier]
   const labTotalPaise = computeHourlyLabTotalPaise(

@@ -1,4 +1,4 @@
-import { BarChart3, Lock, MessageSquare, Send, Sparkles, Star } from "lucide-react"
+import { Archive, BarChart3, CheckCircle2, Download, Lock, MessageSquare, Pin, Send, Sparkles, Star, Trash2 } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
@@ -41,6 +41,8 @@ export function AdminTicketsManager({
   const [templates, setTemplates] = React.useState<Array<Record<string, unknown>>>([])
   const [automation, setAutomation] = React.useState<Record<string, unknown>>({})
   const [newTpl, setNewTpl] = React.useState({ title: "", category: "general", body: "" })
+  const [selectedBulk, setSelectedBulk] = React.useState<Set<string>>(new Set())
+  const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; label: string } | null>(null)
 
   React.useEffect(() => { if (routeTicketId) setSelectedId(routeTicketId) }, [routeTicketId])
 
@@ -82,8 +84,12 @@ export function AdminTicketsManager({
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
       } catch {}
     })
+    es.addEventListener("status", () => {
+      void loadDetail(selectedId)
+      void loadList()
+    })
     return () => es.close()
-  }, [selectedId, isAnalytics, isDepartments, isTemplates, isAutomation, loadDetail])
+  }, [selectedId, isAnalytics, isDepartments, isTemplates, isAutomation, loadDetail, loadList])
 
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -106,6 +112,46 @@ export function AdminTicketsManager({
     if (!selectedId) return
     const r = await apiJson(`/api/admin/tickets/${encodeURIComponent(selectedId)}/${endpoint}`, { method: "PATCH", body: JSON.stringify(body) })
     if (r.ok) { onNotify(msg); void loadDetail(selectedId); void loadList() }
+    else onNotify(String((r.data as { error?: string })?.error ?? "Update failed."), true)
+  }
+
+  const runBulk = async (action: "close" | "reopen" | "archive" | "delete") => {
+    const ids = Array.from(selectedBulk)
+    if (ids.length === 0) return
+    const r = await apiJson<{ ok?: boolean; affected?: number }>("/api/admin/tickets/bulk", {
+      method: "POST",
+      body: JSON.stringify({ ids, action }),
+    })
+    if (r.ok) {
+      onNotify(`${action.toUpperCase()} applied to ${r.data.affected ?? ids.length} ticket(s).`)
+      setSelectedBulk(new Set())
+      if (action === "delete" && selectedId && ids.includes(selectedId)) {
+        setSelectedId(null)
+        setDetail(null)
+        setMessages([])
+      }
+      void loadList()
+    } else {
+      onNotify("Bulk action failed.", true)
+    }
+  }
+
+  const confirmDeleteTicket = async () => {
+    if (!deleteTarget) return
+    const target = deleteTarget
+    setDeleteTarget(null)
+    const r = await apiJson(`/api/admin/tickets/${encodeURIComponent(target.id)}`, { method: "DELETE" })
+    if (r.ok) {
+      onNotify(`Deleted ticket ${target.label}.`)
+      if (selectedId === target.id) {
+        setSelectedId(null)
+        setDetail(null)
+        setMessages([])
+      }
+      void loadList()
+    } else {
+      onNotify("Could not delete ticket.", true)
+    }
   }
 
   const navStrip = (
@@ -117,6 +163,7 @@ export function AdminTicketsManager({
           ["/admin/tickets/open", "Open"],
           ["/admin/tickets/pending", "Pending"],
           ["/admin/tickets/closed", "Closed"],
+          ["/admin/tickets/archived", "Archived"],
           ["/admin/tickets/departments", "Departments"],
           ["/admin/tickets/templates", "Templates"],
           ["/admin/tickets/automation", "Automation"],
@@ -214,9 +261,22 @@ export function AdminTicketsManager({
         <div className="grid gap-3 md:grid-cols-2 text-xs">
           {templates.map((t) => (
             <div key={String(t.id)} className="rounded-xl border border-border bg-card p-4 space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <strong className="text-foreground">{String(t.title)}</strong>
-                <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase">{String(t.category)}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase">{String(t.category)}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const r = await apiJson(`/api/admin/tickets/templates/${encodeURIComponent(String(t.id))}`, { method: "DELETE" })
+                      if (r.ok) { onNotify("Template deleted."); setTemplates((prev) => prev.filter((x) => x.id !== t.id)) }
+                    }}
+                    aria-label="Delete template"
+                    className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
               </div>
               <p className="text-muted-foreground">{String(t.body)}</p>
             </div>
@@ -278,6 +338,32 @@ export function AdminTicketsManager({
   return (
     <div className="space-y-4">
       {navStrip}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 space-y-4 shadow-2xl">
+            <h2 className="text-base font-semibold text-foreground">Delete ticket permanently?</h2>
+            <p className="text-xs text-muted-foreground">
+              This will permanently delete <strong className="font-mono text-foreground">{deleteTarget.label}</strong> along with all messages, internal notes, events, and attachments.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteTarget(null)} className="h-9 rounded-xl border border-border px-4 text-xs">Cancel</button>
+              <button type="button" onClick={() => void confirmDeleteTicket()} className="h-9 rounded-xl bg-destructive px-4 text-xs font-semibold text-destructive-foreground">Delete Ticket</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {selectedBulk.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-silver/30 bg-accent/60 px-4 py-2 text-xs">
+          <span className="font-medium text-foreground">{selectedBulk.size} ticket(s) selected</span>
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" onClick={() => void runBulk("close")} className="rounded-lg border border-border bg-card px-2.5 py-1 hover:bg-surface-subtle">Close</button>
+            <button type="button" onClick={() => void runBulk("reopen")} className="rounded-lg border border-border bg-card px-2.5 py-1 hover:bg-surface-subtle">Reopen</button>
+            <button type="button" onClick={() => void runBulk("archive")} className="rounded-lg border border-border bg-card px-2.5 py-1 hover:bg-surface-subtle">Archive</button>
+            <button type="button" onClick={() => void runBulk("delete")} className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1 text-destructive">Delete</button>
+            <button type="button" onClick={() => setSelectedBulk(new Set())} className="rounded-lg px-2 py-1 text-muted-foreground hover:text-foreground">Clear</button>
+          </div>
+        </div>
+      )}
       {/* 3-Column Owner Support Inbox */}
       <div className="grid gap-4 xl:grid-cols-12 min-h-[640px]">
         {/* Left: Ticket List */}
@@ -286,24 +372,47 @@ export function AdminTicketsManager({
             <input value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void loadList()} placeholder="Search tickets…" className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-xs" />
           </div>
           <div className="flex-1 overflow-y-auto divide-y divide-border max-h-[580px]">
-            {tickets.length === 0 ? <p className="p-6 text-center text-xs text-muted-foreground">No tickets in this queue.</p> : tickets.map((t) => (
-              <button
-                key={String(t.id)}
-                type="button"
-                onClick={() => setSelectedId(String(t.id))}
-                className={`w-full p-3 text-left text-xs transition-colors ${selectedId === t.id ? "bg-accent" : "hover:bg-surface-subtle"}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] text-silver">{String(t.ticket_number)}</span>
-                  {t.unread_owner ? <span className="size-2 rounded-full bg-warning" title="Unread" /> : null}
+            {tickets.length === 0 ? <p className="p-6 text-center text-xs text-muted-foreground">No tickets in this queue.</p> : tickets.map((t) => {
+              const tid = String(t.id)
+              const checked = selectedBulk.has(tid)
+              return (
+                <div
+                  key={tid}
+                  className={`flex items-start gap-2 p-3 text-left text-xs transition-colors ${selectedId === tid ? "bg-accent" : "hover:bg-surface-subtle"}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    aria-label={`Select ${String(t.ticket_number)}`}
+                    onChange={(e) => setSelectedBulk((prev) => {
+                      const next = new Set(prev)
+                      if (e.target.checked) next.add(tid)
+                      else next.delete(tid)
+                      return next
+                    })}
+                    className="mt-1 size-3.5 shrink-0 accent-foreground"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(tid)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] text-silver inline-flex items-center gap-1">
+                        {t.pinned ? <Pin className="size-2.5 text-warning" /> : null}
+                        {String(t.ticket_number)}
+                      </span>
+                      {t.unread_owner ? <span className="size-2 rounded-full bg-warning" title="Unread" /> : null}
+                    </div>
+                    <p className="mt-0.5 font-semibold text-foreground truncate">{String(t.subject)}</p>
+                    <p className="truncate text-[11px] text-muted-foreground">{String(t.last_message_preview ?? t.customer_email)}</p>
+                    <div className="mt-1 flex items-center gap-1.5 text-[10px] uppercase text-muted-foreground">
+                      <span>{String(t.status).replaceAll("_", " ")}</span>·<span>{String(t.priority)}</span>
+                    </div>
+                  </button>
                 </div>
-                <p className="mt-0.5 font-semibold text-foreground truncate">{String(t.subject)}</p>
-                <p className="truncate text-[11px] text-muted-foreground">{String(t.last_message_preview ?? t.customer_email)}</p>
-                <div className="mt-1 flex items-center gap-1.5 text-[10px] uppercase text-muted-foreground">
-                  <span>{String(t.status)}</span>·<span>{String(t.priority)}</span>
-                </div>
-              </button>
-            ))}
+              )
+            })}
           </div>
         </div>
 
@@ -320,14 +429,14 @@ export function AdminTicketsManager({
                   <p className="font-mono text-[10px] text-silver">{String(activeTicket.ticket_number)} · {String(activeTicket.department)}</p>
                   <h2 className="text-sm font-semibold text-foreground">{String(activeTicket.subject)}</h2>
                 </div>
-                <div className="flex flex-wrap gap-1.5 text-xs">
+                <div className="flex flex-wrap gap-1.5 text-xs items-center">
                   <select value={String(activeTicket.status)} onChange={(e) => void updateField("status", { status: e.target.value }, "Status updated.")} className="h-8 rounded-lg border border-input bg-background px-2 text-[11px]">
                     {STATUSES.map((s) => <option key={s} value={s}>{s.replaceAll("_", " ")}</option>)}
                   </select>
                   <select value={String(activeTicket.priority)} onChange={(e) => void updateField("priority", { priority: e.target.value }, "Priority updated.")} className="h-8 rounded-lg border border-input bg-background px-2 text-[11px]">
                     {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
-                  <div className="w-44">
+                  <div className="w-40">
                     <SearchableSelect
                       placeholder="Assign owner…"
                       value={String(activeTicket.assigned_owner_id ?? "")}
@@ -339,6 +448,54 @@ export function AdminTicketsManager({
                       }))}
                     />
                   </div>
+                  <button
+                    type="button"
+                    title={activeTicket.pinned ? "Unpin ticket" : "Pin ticket"}
+                    onClick={() => void updateField("pin", { pinned: !activeTicket.pinned }, activeTicket.pinned ? "Ticket unpinned." : "Ticket pinned.")}
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border ${activeTicket.pinned ? "border-warning/50 bg-warning/10 text-warning" : "border-border text-muted-foreground hover:text-foreground"}`}
+                  >
+                    <Pin className="size-3.5" />
+                  </button>
+                  <a
+                    href={`/api/admin/tickets/${encodeURIComponent(String(activeTicket.id))}/transcript`}
+                    title="Download transcript"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:text-foreground"
+                  >
+                    <Download className="size-3.5" />
+                  </a>
+                  {String(activeTicket.status) !== "closed" ? (
+                    <button
+                      type="button"
+                      onClick={() => void updateField("status", { status: "closed" }, "Ticket closed.")}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium hover:bg-accent"
+                    >
+                      <CheckCircle2 className="size-3" /> Close
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void updateField("status", { status: "open" }, "Ticket reopened.")}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-silver/40 bg-accent px-2.5 text-[11px] font-medium"
+                    >
+                      Reopen
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title="Archive ticket"
+                    onClick={() => void updateField("status", { status: "archived" }, "Ticket archived.")}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:text-foreground"
+                  >
+                    <Archive className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete ticket"
+                    onClick={() => setDeleteTarget({ id: String(activeTicket.id), label: String(activeTicket.ticket_number) })}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/20"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
                 </div>
               </div>
 

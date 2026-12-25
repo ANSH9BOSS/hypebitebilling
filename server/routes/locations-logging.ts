@@ -1,6 +1,7 @@
 import { Router } from "express"
 import { z } from "zod"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { broadcastPublicEvent } from "../lib/live-bus.ts"
 import { syncPterodactylInfrastructure } from "../jobs/provisioning-worker.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
@@ -241,6 +242,7 @@ adminLocationsLoggingRouter.post("/locations", async (req, res) => {
   )
   await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: id, eventType: "location.created", metadata: { slug: d.slug, name: d.name } })
   res.status(201).json({ location: rows[0] })
+  broadcastPublicEvent("locations")
 })
 
 adminLocationsLoggingRouter.get("/locations/:id", async (req, res) => {
@@ -311,6 +313,7 @@ adminLocationsLoggingRouter.put("/locations/:id/availability", async (req, res) 
     eventType: "location.availability_updated",
     metadata: { enabled: rows[0].enabled, maintenanceMode: rows[0].maintenance_mode, status: rows[0].status },
   })
+  broadcastPublicEvent("locations")
   res.json({ location: rows[0] })
 })
 
@@ -338,6 +341,7 @@ adminLocationsLoggingRouter.put("/locations/:id/products", async (req, res) => {
       )
     }
   })
+  broadcastPublicEvent("locations")
   await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId, eventType: "location.product_matrix_updated", metadata: { count: parsed.data.rules.length } })
   res.json({ ok: true })
 })

@@ -37,9 +37,13 @@ function NotificationBell({ enabled }: { enabled: boolean }) {
     const es = new EventSource("/api/notifications/stream", { withCredentials: true })
     es.addEventListener("notification", (ev) => {
       try {
-        const n = JSON.parse((ev as MessageEvent).data)
-        setItems((prev) => [n, ...prev].slice(0, 30))
-        setUnread((c) => c + 1)
+        const n = JSON.parse((ev as MessageEvent).data) as { id: string; title: string; body: string; href: string; read_at: string | null; created_at: string }
+        if (!n?.id) return
+        setItems((prev) => {
+          if (prev.some((x) => x.id === n.id)) return prev
+          if (!n.read_at) setUnread((c) => c + 1)
+          return [n, ...prev].slice(0, 30)
+        })
       } catch {}
     })
     return () => es.close()

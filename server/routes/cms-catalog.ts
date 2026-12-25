@@ -2,6 +2,7 @@ import { Router } from "express"
 import { z } from "zod"
 import { importOfficialCatalogIntoDb, recordCatalogHistory } from "../catalog/import-official.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
+import { broadcastPublicEvent, registerPublicLiveSse, type PublicLiveTopic } from "../lib/live-bus.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
 
@@ -10,11 +11,17 @@ export const adminCmsCatalogRouter = Router()
 
 adminCmsCatalogRouter.use(requireOnboardingComplete, requireOwner)
 
-// Simple in-memory version bump for instant server cache invalidation on publish
+// Simple in-memory version bump for instant server cache invalidation + real-time SSE broadcast on publish
 let cmsCacheVersion = Date.now()
-export function bumpCmsCacheVersion() {
+export function bumpCmsCacheVersion(topic: PublicLiveTopic = "settings") {
   cmsCacheVersion = Date.now()
+  broadcastPublicEvent(topic)
 }
+
+// Public real-time SSE stream for instant website updates without page refresh
+publicCmsRouter.get("/public/live", (req, res) => {
+  registerPublicLiveSse(req, res)
+})
 
 // ==================================================
 // PUBLIC READ-ONLY CMS & CATALOG ENDPOINTS
@@ -237,7 +244,7 @@ adminCmsCatalogRouter.post("/website/hero", async (req, res) => {
     )
     return rows[0]
   })
-  if (d.publishNow) bumpCmsCacheVersion()
+  if (d.publishNow) bumpCmsCacheVersion("hero")
   await recordCatalogHistory({ entityType: "hero", entityId: id, action: d.publishNow ? "publish" : "draft", actorUserId: req.authCtx!.user.id, updatedJson: row })
   res.status(201).json({ version: row })
 })
@@ -252,7 +259,7 @@ adminCmsCatalogRouter.post("/website/hero/:id/publish", async (req, res) => {
     return rows[0]
   })
   if (!updated) { res.status(404).json({ error: "Hero version not found." }); return }
-  bumpCmsCacheVersion()
+  bumpCmsCacheVersion("hero")
   await recordCatalogHistory({ entityType: "hero", entityId: id, action: "publish", actorUserId: req.authCtx!.user.id, updatedJson: updated })
   res.json({ version: updated })
 })
@@ -365,7 +372,7 @@ adminCmsCatalogRouter.post("/announcements", async (req, res) => {
       d.showCountdown, req.authCtx!.user.id,
     ]
   )
-  bumpCmsCacheVersion()
+  bumpCmsCacheVersion("announcements")
   await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: id, eventType: "admin.announcement_created" })
   res.status(201).json({ announcement: rows[0] })
 })
@@ -387,13 +394,13 @@ adminCmsCatalogRouter.put("/announcements/:id", async (req, res) => {
     [id, d.title ?? null, d.summary ?? null, d.body ?? null, d.category ?? null, d.status ?? null, d.pinned ?? null, d.couponCode ?? null, d.expiresAt ?? null, d.displayPositions ?? null]
   )
   if (!rows[0]) { res.status(404).json({ error: "Not found." }); return }
-  bumpCmsCacheVersion()
+  bumpCmsCacheVersion("announcements")
   res.json({ announcement: rows[0] })
 })
 
 adminCmsCatalogRouter.delete("/announcements/:id", async (req, res) => {
   await getPool().query(`DELETE FROM "announcements" WHERE "id" = $1`, [String(req.params.id ?? "")])
-  bumpCmsCacheVersion()
+  bumpCmsCacheVersion("announcements")
   res.json({ ok: true })
 })
 

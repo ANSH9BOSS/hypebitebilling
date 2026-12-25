@@ -498,29 +498,38 @@ adminCustomerMgmtRouter.put("/customers/:id/restrictions", async (req, res) => {
 
 adminCustomerMgmtRouter.post("/customers/:id/suspend", async (req, res) => {
   const uid = String(req.params.id ?? "").trim()
-  const reason = typeof (req.body as { reason?: string })?.reason === "string"
+  const reason = typeof (req.body as { reason?: string })?.reason === "string" && (req.body as { reason: string }).reason.trim()
     ? (req.body as { reason: string }).reason.trim().slice(0, 300)
     : "Administrative suspension"
-  const { rows: target } = await getPool().query<{ role: string }>(`SELECT "role" FROM "user" WHERE "id" = $1`, [uid])
+  const { rows: target } = await getPool().query<{ role: string; suspended_at: Date | null }>(
+    `SELECT "role","suspended_at" FROM "user" WHERE "id" = $1 LIMIT 1`,
+    [uid]
+  )
   if (!target[0]) { res.status(404).json({ error: "Customer not found." }); return }
-  if (target[0].role === "owner" && (await countActiveOwners()) <= 1) {
+  if (target[0].role === "owner" && !target[0].suspended_at && (await countActiveOwners()) <= 1) {
     res.status(409).json({ error: "Cannot suspend the last active Owner.", code: "LAST_OWNER" })
     return
   }
-  await getPool().query(`UPDATE "user" SET "suspended_at" = now(), "suspended_reason" = $2 WHERE "id" = $1`, [uid, reason])
-  await getPool().query(`DELETE FROM "session" WHERE "userId" = $1`, [uid])
+  await withTransaction(async (client) => {
+    await client.query(`UPDATE "user" SET "suspended_at" = now(), "suspended_reason" = $2, "updatedAt" = now() WHERE "id" = $1`, [uid, reason])
+    await client.query(`DELETE FROM "session" WHERE "userId" = $1`, [uid])
+  })
   await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: uid, reason, eventType: "owner.customer_suspended" })
-  res.json({ ok: true })
+  res.json({ ok: true, suspended: true, reason })
 })
 
 adminCustomerMgmtRouter.post("/customers/:id/restore", async (req, res) => {
   const uid = String(req.params.id ?? "").trim()
-  const reason = typeof (req.body as { reason?: string })?.reason === "string"
+  const reason = typeof (req.body as { reason?: string })?.reason === "string" && (req.body as { reason: string }).reason.trim()
     ? (req.body as { reason: string }).reason.trim().slice(0, 300)
     : "Administrative restore"
-  await getPool().query(`UPDATE "user" SET "suspended_at" = NULL, "suspended_reason" = NULL WHERE "id" = $1`, [uid])
+  const { rowCount } = await getPool().query(
+    `UPDATE "user" SET "suspended_at" = NULL, "suspended_reason" = NULL, "updatedAt" = now() WHERE "id" = $1`,
+    [uid]
+  )
+  if (!rowCount) { res.status(404).json({ error: "Customer not found." }); return }
   await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: uid, reason, eventType: "owner.customer_restored" })
-  res.json({ ok: true })
+  res.json({ ok: true, suspended: false })
 })
 
 adminCustomerMgmtRouter.post("/customers/:id/notes", async (req, res) => {
@@ -667,17 +676,66 @@ adminCustomerMgmtRouter.post("/owners/invite", requireRecentAuth, async (req, re
     email: z.string().trim().email().max(180),
     name: z.string().trim().min(2).max(120),
   }).strict().safeParse(req.body)
-  if (!parsed.success) { res.status(400).json({ error: "Invalid Owner invite." }); return }
+  if (!parsed.success) { res.status(400).json({ error: "Enter a valid name and email address." }); return }
+  const cleanEmail = parsed.data.email.toLowerCase()
   const id = generateId()
   const token = randomToken(32)
   const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000)
+
+  const { rows: existingUser } = await getPool().query<{ id: string; role: string }>(
+    `SELECT "id","role" FROM "user" WHERE lower("email") = $1 LIMIT 1`,
+    [cleanEmail]
+  )
+  if (existingUser[0]?.role === "owner") {
+    res.status(409).json({ error: "This account is already an Owner." })
+    return
+  }
+
   await getPool().query(
     `INSERT INTO "account_invitations" ("id","email","name","role","token_hash","status","invited_by_user_id","expires_at")
      VALUES ($1,$2,$3,'owner',$4,'pending',$5,$6)`,
-    [id, parsed.data.email.toLowerCase(), parsed.data.name, sha256Hex(token), req.authCtx!.user.id, expiresAt]
+    [id, cleanEmail, parsed.data.name, sha256Hex(token), req.authCtx!.user.id, expiresAt]
   )
-  await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: id, eventType: "owner.owner_invited", metadata: { email: parsed.data.email.toLowerCase() } })
-  res.status(201).json({ ok: true, id, expiresAt })
+
+  await enqueueNotification({
+    idempotencyKey: `owner:invite:${id}`,
+    domain: "auth",
+    eventType: "account.security_alert",
+    channel: "email",
+    recipientAddress: cleanEmail,
+    payload: {
+      subject: "You've been invited as a HypeBite Owner",
+      title: "HypeBite Owner Invitation",
+      message: `${req.authCtx!.user.name || "An Owner"} invited you to join HypeBite Admin as an Owner. Sign in and complete mandatory authenticator 2FA to accept.`,
+      url: `${config.canonicalAppUrl}/admin`,
+    },
+  }).catch(() => undefined)
+
+  await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: id, eventType: "owner.owner_invited", metadata: { email: cleanEmail } })
+  res.status(201).json({ ok: true, id, email: cleanEmail, expiresAt })
+})
+
+adminCustomerMgmtRouter.post("/owners/promote", requireRecentAuth, async (req, res) => {
+  const parsed = z.object({
+    email: z.string().trim().email().max(180),
+  }).strict().safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ error: "Valid email required." }); return }
+  const cleanEmail = parsed.data.email.toLowerCase()
+  const { rows } = await getPool().query<{ id: string; role: string }>(
+    `SELECT "id","role" FROM "user" WHERE lower("email") = $1 LIMIT 1`,
+    [cleanEmail]
+  )
+  if (!rows[0]) { res.status(404).json({ error: "No account found with that email." }); return }
+  if (rows[0].role === "owner") { res.json({ ok: true, alreadyOwner: true }); return }
+  await getPool().query(`UPDATE "user" SET "role" = 'owner', "updatedAt" = now() WHERE "id" = $1`, [rows[0].id])
+  await recordAuditLog({ actorUserId: req.authCtx!.user.id, targetId: rows[0].id, eventType: "owner.owner_promoted", metadata: { email: cleanEmail } })
+  res.json({ ok: true, userId: rows[0].id })
+})
+
+adminCustomerMgmtRouter.delete("/owners/invitations/:id", requireRecentAuth, async (req, res) => {
+  const invId = String(req.params.id ?? "").trim()
+  await getPool().query(`DELETE FROM "account_invitations" WHERE "id" = $1 AND "status" = 'pending'`, [invId])
+  res.json({ ok: true })
 })
 
 adminCustomerMgmtRouter.post("/owners/:id/demote", requireRecentAuth, async (req, res) => {

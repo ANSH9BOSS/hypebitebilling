@@ -11,6 +11,7 @@ import {
 import { computeHourlyLabTotalPaise, formatINR } from "../../catalog/pricing"
 import type { MinecraftTierId } from "../../catalog/types"
 import { apiJson } from "../../lib/auth-client"
+import { usePublicLive } from "../../hooks/use-public-live"
 import { RouteLink } from "../../router"
 import { HourlyDialScene } from "../scenes/hourly-dial-scene"
 import { BrandedPlanMedia } from "../ui/branded-plan-media"
@@ -76,6 +77,9 @@ export function HourlyLabPage({ onSelectOrder }: HourlyLabPageProps) {
   const totalPaise = computeHourlyLabTotalPaise(ramGb, hourlyRatePerGbPaise, hours)
   const perHourPaise = ramGb * hourlyRatePerGbPaise
 
+  const [liveTick, setLiveTick] = React.useState(0)
+  usePublicLive(["locations", "mappings", "catalog"], () => setLiveTick((n) => n + 1))
+
   React.useEffect(() => {
     if (!tier || storefrontApi.isPreviewMode) {
       if (storefrontApi.isPreviewMode && tier) {
@@ -133,7 +137,7 @@ export function HourlyLabPage({ onSelectOrder }: HourlyLabPageProps) {
     return () => {
       active = false
     }
-  }, [tier, currentPlanId, ramGb])
+  }, [tier, currentPlanId, ramGb, liveTick])
 
   const clampRam = (val: number) => {
     if (!Number.isFinite(val)) return 1

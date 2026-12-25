@@ -416,6 +416,7 @@ export async function getSessionFromRequest(req: Request): Promise<Authenticated
       role: string
       twoFactorEnabled: boolean
       user_created_at: Date
+      suspended_at: Date | null
       session_id: string
       session_token: string
       expiresAt: Date
@@ -437,7 +438,7 @@ export async function getSessionFromRequest(req: Request): Promise<Authenticated
       guild_membership_error: string | null
     }>(
       `SELECT
-         u."id" AS user_id, u."name", u."email", u."emailVerified", u."image", u."role", u."twoFactorEnabled", u."createdAt" AS user_created_at,
+         u."id" AS user_id, u."name", u."email", u."emailVerified", u."image", u."role", u."twoFactorEnabled", u."createdAt" AS user_created_at, u."suspended_at",
          s."id" AS session_id, s."token" AS session_token, s."expiresAt", s."ipAddress", s."userAgent", s."mfaVerified", s."authMethod", s."recentAuthAt",
          d."discord_user_id", d."username" AS discord_username, d."global_name" AS discord_global_name,
          d."avatar" AS discord_avatar, d."linked_at" AS discord_linked_at,
@@ -453,6 +454,10 @@ export async function getSessionFromRequest(req: Request): Promise<Authenticated
 
     const row = rows[0]
     if (!row) return null
+    if (row.suspended_at) {
+      await getPool().query(`DELETE FROM "session" WHERE "userId" = $1`, [row.user_id]).catch(() => undefined)
+      return null
+    }
 
     return {
       user: {
@@ -515,6 +520,13 @@ export async function issueBetterAuthSession(
   }
 ): Promise<string> {
   const ctx = await auth.$context
+  const { rows: suspCheck } = await getPool().query<{ suspended_at: Date | null }>(
+    `SELECT "suspended_at" FROM "user" WHERE "id" = $1 LIMIT 1`,
+    [params.userId]
+  )
+  if (suspCheck[0]?.suspended_at) {
+    throw new Error("ACCOUNT_SUSPENDED")
+  }
   const sessionId = generateId()
   const token = randomToken(32)
   const expiresAt = new Date(Date.now() + config.SESSION_EXPIRES_IN_SECONDS * 1000)

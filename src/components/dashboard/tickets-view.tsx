@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowLeft, LifeBuoy, Loader2, Plus, RefreshCw, Send } from "lucide-react"
+import { AlertTriangle, ArrowLeft, LifeBuoy, Loader2, Plus, RefreshCw, Send, Trash2 } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
@@ -111,8 +111,18 @@ export function TicketsView({
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
       } catch {}
     })
+    es.addEventListener("status", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { status?: string }
+        if (data.status === "deleted") {
+          onNavigate("/dashboard/tickets")
+        } else if (data.status) {
+          setDetail((prev) => (prev ? { ...prev, status: data.status! } : prev))
+        }
+      } catch {}
+    })
     return () => es.close()
-  }, [selectedTicketId, user])
+  }, [selectedTicketId, user, onNavigate])
 
   const load = React.useCallback(async () => {
     setLoading(true)
@@ -243,14 +253,31 @@ export function TicketsView({
               Close ticket
             </button>
           ) : detail ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => { setBusy(true); await apiJson(`/api/tickets/${encodeURIComponent(detail.id)}/reopen`, { method: "POST" }); await load(); setBusy(false) }}
-              className="inline-flex h-10 items-center rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50"
-            >
-              Reopen ticket
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => { setBusy(true); await apiJson(`/api/tickets/${encodeURIComponent(detail.id)}/reopen`, { method: "POST" }); await load(); setBusy(false) }}
+                className="inline-flex h-10 items-center rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+              >
+                Reopen ticket
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  if (!window.confirm("Permanently delete this closed ticket?")) return
+                  setBusy(true)
+                  const r = await apiJson(`/api/tickets/${encodeURIComponent(detail.id)}`, { method: "DELETE" })
+                  setBusy(false)
+                  if (r.ok) onNavigate("/dashboard/tickets")
+                }}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-destructive/40 bg-destructive/10 px-4 text-sm font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
+              >
+                <Trash2 className="size-4" aria-hidden="true" />
+                Delete
+              </button>
+            </div>
           ) : undefined
         }
       >

@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, Bell, Check, Copy, Sparkles, Tag } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
+import { usePublicLive } from "../../hooks/use-public-live"
 import { RouteLink, useRouter } from "../../router"
 
 export interface PublicAnnouncement {
@@ -53,11 +54,15 @@ export function HomepageAnnouncementsSection() {
   const [copied, setCopied] = React.useState<string | null>(null)
   const { navigate } = useRouter()
 
-  React.useEffect(() => {
+  const loadAnns = React.useCallback(() => {
     void apiJson<{ items: PublicAnnouncement[] }>("/api/public/announcements").then((r) => {
       if (r.ok && Array.isArray(r.data.items)) setItems(r.data.items.slice(0, 6))
     })
   }, [])
+  React.useEffect(() => {
+    loadAnns()
+  }, [loadAnns])
+  usePublicLive(["announcements"], loadAnns)
 
   // Prompt requirement: hide empty sections automatically!
   if (items.length === 0) return null

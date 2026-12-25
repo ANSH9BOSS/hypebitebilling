@@ -99,22 +99,40 @@ notificationsRouter.get("/stream", async (req, res) => {
   res.flushHeaders?.()
 
   let lastTs = new Date().toISOString()
+  const seenIds = new Set<string>()
+  const rememberSeen = (id: string) => {
+    seenIds.add(id)
+    if (seenIds.size > 500) {
+      const first = seenIds.values().next().value
+      if (first) seenIds.delete(first)
+    }
+  }
+  const { rows: initRows } = await getPool().query<{ id: string }>(
+    `SELECT "id" FROM "in_app_notifications" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT 60`,
+    [uid]
+  )
+  for (const ir of initRows) rememberSeen(String(ir.id))
   const { rows: initCnt } = await getPool().query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM "in_app_notifications" WHERE "user_id" = $1 AND "read_at" IS NULL`, [uid])
   res.write(`event: connected\ndata: ${JSON.stringify({ unreadCount: Number(initCnt[0]?.cnt ?? 0) })}\n\n`)
 
   const timer = setInterval(async () => {
     try {
+      // Use >= with seenIds deduplication because JS Date.toISOString() truncates PostgreSQL microseconds
       const { rows } = await getPool().query(
-        `SELECT * FROM "in_app_notifications" WHERE "user_id" = $1 AND "created_at" > $2 ORDER BY "created_at" ASC LIMIT 10`,
+        `SELECT * FROM "in_app_notifications" WHERE "user_id" = $1 AND "created_at" >= $2::timestamptz ORDER BY "created_at" ASC LIMIT 25`,
         [uid, lastTs]
       )
       for (const r of rows) {
-        lastTs = new Date(r.created_at).toISOString()
+        const rid = String(r.id)
+        const tsIso = new Date(r.created_at).toISOString()
+        if (tsIso > lastTs) lastTs = tsIso
+        if (seenIds.has(rid)) continue
+        rememberSeen(rid)
         res.write(`event: notification\ndata: ${JSON.stringify(r)}\n\n`)
       }
     } catch {}
   }, 2500)
-  const hb = setInterval(() => res.write(": heartbeat\n\n"), 15000)
+  const hb = setInterval(() => { try { res.write(": heartbeat\n\n") } catch {} }, 15000)
   req.on("close", () => { clearInterval(timer); clearInterval(hb) })
 })
 
@@ -327,24 +345,43 @@ customerSupportRouter.get("/:id/stream", requireAuth, async (req, res) => {
   res.flushHeaders?.()
 
   let lastTs = new Date(Date.now() - 5000).toISOString()
-  res.write(`event: connected\ndata: ${JSON.stringify({ ticketId: id })}\n\n`)
+  let lastStatus = ""
+  const seenMsgIds = new Set<string>()
+  const { rows: initMsgs } = await getPool().query<{ id: string }>(
+    `SELECT "id" FROM "support_ticket_messages" WHERE "ticket_id" = $1 AND "is_internal_note" = false ORDER BY "created_at" DESC LIMIT 100`,
+    [id]
+  )
+  for (const m of initMsgs) seenMsgIds.add(String(m.id))
+  const { rows: initSt } = await getPool().query<{ status: string }>(`SELECT "status" FROM "support_tickets" WHERE "id" = $1`, [id])
+  lastStatus = String(initSt[0]?.status ?? "")
+  res.write(`event: connected\ndata: ${JSON.stringify({ ticketId: id, status: lastStatus })}\n\n`)
 
   const timer = setInterval(async () => {
     try {
       const { rows } = await getPool().query(
         `SELECT "id","author_role","author_name","body","reply_to_message_id","created_at"
          FROM "support_ticket_messages"
-         WHERE "ticket_id" = $1 AND "is_internal_note" = false AND "created_at" > $2
-         ORDER BY "created_at" ASC LIMIT 25`,
+         WHERE "ticket_id" = $1 AND "is_internal_note" = false AND "created_at" >= $2::timestamptz
+         ORDER BY "created_at" ASC LIMIT 30`,
         [id, lastTs]
       )
       for (const m of rows) {
-        lastTs = new Date(m.created_at).toISOString()
+        const mid = String(m.id)
+        const tsIso = new Date(m.created_at).toISOString()
+        if (tsIso > lastTs) lastTs = tsIso
+        if (seenMsgIds.has(mid)) continue
+        seenMsgIds.add(mid)
         res.write(`event: message\ndata: ${JSON.stringify({ id: m.id, authorRole: m.author_role, authorName: m.author_name, body: m.body, replyToMessageId: m.reply_to_message_id, createdAt: m.created_at })}\n\n`)
+      }
+      const { rows: stRows } = await getPool().query<{ status: string }>(`SELECT "status" FROM "support_tickets" WHERE "id" = $1`, [id])
+      const nextStatus = stRows[0] ? String(stRows[0].status) : "deleted"
+      if (nextStatus !== lastStatus) {
+        lastStatus = nextStatus
+        res.write(`event: status\ndata: ${JSON.stringify({ ticketId: id, status: nextStatus })}\n\n`)
       }
     } catch {}
   }, 1500)
-  const hb = setInterval(() => res.write(": heartbeat\n\n"), 15000)
+  const hb = setInterval(() => { try { res.write(": heartbeat\n\n") } catch {} }, 15000)
   req.on("close", () => { clearInterval(timer); clearInterval(hb) })
 })
 
@@ -399,6 +436,25 @@ customerSupportRouter.post("/:id/close", requireAuth, async (req, res) => {
   if (!rows[0]) { res.status(404).json({ error: "Ticket not found." }); return }
   await addTicketEvent(id, req.authCtx!.user.id, req.authCtx!.user.name || req.authCtx!.user.email, "closed", "Closed by customer", "public")
   res.json({ ok: true, ticket: mapTicketCamel(rows[0]) })
+})
+
+customerSupportRouter.delete("/:id", requireAuth, async (req, res) => {
+  const id = String(req.params.id ?? "").trim()
+  const { rows } = await getPool().query<{ id: string; status: string }>(
+    `SELECT "id","status" FROM "support_tickets" WHERE "id" = $1 AND "user_id" = $2 LIMIT 1`,
+    [id, req.authCtx!.user.id]
+  )
+  if (!rows[0]) { res.status(404).json({ error: "Ticket not found." }); return }
+  if (!["closed", "archived", "resolved"].includes(rows[0].status)) {
+    res.status(409).json({ error: "Close this ticket before deleting it." })
+    return
+  }
+  const { rows: atts } = await getPool().query<{ storage_key: string }>(`SELECT "storage_key" FROM "support_ticket_attachments" WHERE "ticket_id" = $1`, [id])
+  await getPool().query(`DELETE FROM "support_tickets" WHERE "id" = $1 AND "user_id" = $2`, [id, req.authCtx!.user.id])
+  for (const a of atts) {
+    try { fs.unlinkSync(path.join(ATTACH_DIR, path.basename(a.storage_key))) } catch {}
+  }
+  res.json({ ok: true, deleted: id })
 })
 
 customerSupportRouter.post("/:id/reopen", requireAuth, async (req, res) => {
@@ -701,20 +757,39 @@ adminSupportRouter.get("/:id/stream", async (req, res) => {
   res.flushHeaders?.()
 
   let lastTs = new Date(Date.now() - 5000).toISOString()
-  res.write(`event: connected\ndata: ${JSON.stringify({ ticketId: id })}\n\n`)
+  let lastStatus = ""
+  const seenMsgIds = new Set<string>()
+  const { rows: initMsgs } = await getPool().query<{ id: string }>(
+    `SELECT "id" FROM "support_ticket_messages" WHERE "ticket_id" = $1 ORDER BY "created_at" DESC LIMIT 100`,
+    [id]
+  )
+  for (const m of initMsgs) seenMsgIds.add(String(m.id))
+  const { rows: initSt } = await getPool().query<{ status: string }>(`SELECT "status" FROM "support_tickets" WHERE "id" = $1`, [id])
+  lastStatus = String(initSt[0]?.status ?? "")
+  res.write(`event: connected\ndata: ${JSON.stringify({ ticketId: id, status: lastStatus })}\n\n`)
   const timer = setInterval(async () => {
     try {
       const { rows } = await getPool().query(
-        `SELECT * FROM "support_ticket_messages" WHERE "ticket_id" = $1 AND "created_at" > $2 ORDER BY "created_at" ASC LIMIT 25`,
+        `SELECT * FROM "support_ticket_messages" WHERE "ticket_id" = $1 AND "created_at" >= $2::timestamptz ORDER BY "created_at" ASC LIMIT 30`,
         [id, lastTs]
       )
       for (const m of rows) {
-        lastTs = new Date(m.created_at).toISOString()
+        const mid = String(m.id)
+        const tsIso = new Date(m.created_at).toISOString()
+        if (tsIso > lastTs) lastTs = tsIso
+        if (seenMsgIds.has(mid)) continue
+        seenMsgIds.add(mid)
         res.write(`event: message\ndata: ${JSON.stringify(m)}\n\n`)
+      }
+      const { rows: stRows } = await getPool().query<{ status: string }>(`SELECT "status" FROM "support_tickets" WHERE "id" = $1`, [id])
+      const nextStatus = stRows[0] ? String(stRows[0].status) : "deleted"
+      if (nextStatus !== lastStatus) {
+        lastStatus = nextStatus
+        res.write(`event: status\ndata: ${JSON.stringify({ ticketId: id, status: nextStatus })}\n\n`)
       }
     } catch {}
   }, 1500)
-  const hb = setInterval(() => res.write(": heartbeat\n\n"), 15000)
+  const hb = setInterval(() => { try { res.write(": heartbeat\n\n") } catch {} }, 15000)
   req.on("close", () => { clearInterval(timer); clearInterval(hb) })
 })
 
@@ -856,4 +931,102 @@ adminSupportRouter.post("/:id/merge", async (req, res) => {
   })
   await addTicketEvent(id, req.authCtx!.user.id, req.authCtx!.user.name || "Owner", "merged", `Merged into ${parsed.data.targetTicketId}`, "public")
   res.json({ ok: true })
+})
+
+adminSupportRouter.patch("/:id/department", async (req, res) => {
+  const id = String(req.params.id ?? "").trim()
+  const parsed = z.object({ department: z.string().trim().min(2).max(40) }).strict().safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ error: "Invalid department." }); return }
+  const { rows } = await getPool().query(`UPDATE "support_tickets" SET "department"=$2,"updated_at"=now() WHERE "id"=$1 RETURNING *`, [id, parsed.data.department])
+  if (!rows[0]) { res.status(404).json({ error: "Ticket not found." }); return }
+  await addTicketEvent(id, req.authCtx!.user.id, req.authCtx!.user.name || "Owner", "department_changed", `Moved to ${parsed.data.department}`, "public")
+  res.json({ ticket: rows[0] })
+})
+
+adminSupportRouter.patch("/:id/pin", async (req, res) => {
+  const id = String(req.params.id ?? "").trim()
+  const parsed = z.object({ pinned: z.boolean() }).strict().safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ error: "Invalid pin value." }); return }
+  const { rows } = await getPool().query(`UPDATE "support_tickets" SET "pinned"=$2,"updated_at"=now() WHERE "id"=$1 RETURNING *`, [id, parsed.data.pinned])
+  if (!rows[0]) { res.status(404).json({ error: "Ticket not found." }); return }
+  res.json({ ticket: rows[0] })
+})
+
+adminSupportRouter.get("/:id/transcript", async (req, res) => {
+  const id = String(req.params.id ?? "").trim()
+  const includeInternal = req.query.internal === "1"
+  const { rows: tRows } = await getPool().query(
+    `SELECT t.*, u."email" AS customer_email, u."name" AS customer_name FROM "support_tickets" t JOIN "user" u ON u."id" = t."user_id" WHERE t."id" = $1 LIMIT 1`,
+    [id]
+  )
+  if (!tRows[0]) { res.status(404).json({ error: "Ticket not found." }); return }
+  const t = tRows[0]
+  const { rows: msgs } = await getPool().query(
+    `SELECT "author_name","author_role","body","is_internal_note","created_at"
+     FROM "support_ticket_messages" WHERE "ticket_id" = $1 ${includeInternal ? "" : "AND \"is_internal_note\" = false"} ORDER BY "created_at" ASC`,
+    [id]
+  )
+  const lines = [
+    `HypeBite Hosting — Support Ticket Transcript`,
+    `Ticket: ${t.ticket_number}`,
+    `Subject: ${t.subject}`,
+    `Customer: ${t.customer_name} <${t.customer_email}>`,
+    `Department: ${t.department} | Priority: ${t.priority} | Status: ${t.status}`,
+    `Exported: ${new Date().toISOString()}`,
+    `============================================================`,
+    ``,
+    ...msgs.map((m) => `[${new Date(m.created_at).toISOString()}] ${m.author_name}${m.is_internal_note ? " [INTERNAL]" : ""}:\n${m.body}\n`),
+  ]
+  res.setHeader("Content-Type", "text/plain; charset=utf-8")
+  res.setHeader("Content-Disposition", `attachment; filename="${String(t.ticket_number).replace(/[^A-Za-z0-9_-]/g, "")}.txt"`)
+  res.send(lines.join("\n"))
+})
+
+adminSupportRouter.post("/bulk", async (req, res) => {
+  const ctx = req.authCtx!
+  const parsed = z.object({
+    ids: z.array(z.string().trim().min(1)).min(1).max(100),
+    action: z.enum(["close", "reopen", "archive", "delete"]),
+  }).strict().safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ error: "Select at least one ticket and valid action." }); return }
+  const { ids, action } = parsed.data
+  const pool = getPool()
+
+  if (action === "delete") {
+    const { rows: atts } = await pool.query<{ storage_key: string }>(`SELECT "storage_key" FROM "support_ticket_attachments" WHERE "ticket_id" = ANY($1::text[])`, [ids])
+    const { rowCount } = await pool.query(`DELETE FROM "support_tickets" WHERE "id" = ANY($1::text[])`, [ids])
+    for (const a of atts) {
+      try { fs.unlinkSync(path.join(ATTACH_DIR, path.basename(a.storage_key))) } catch {}
+    }
+    await recordAuditLog({ actorUserId: ctx.user.id, eventType: "owner.tickets_bulk_deleted", metadata: { count: rowCount ?? 0 } })
+    res.json({ ok: true, affected: rowCount ?? 0 })
+    return
+  }
+
+  const nextStatus = action === "close" ? "closed" : action === "archive" ? "archived" : "open"
+  const { rowCount } = await pool.query(
+    `UPDATE "support_tickets"
+     SET "status" = $2,
+         "closed_at" = CASE WHEN $2 IN ('closed','archived') THEN now() ELSE NULL END,
+         "updated_at" = now()
+     WHERE "id" = ANY($1::text[])`,
+    [ids, nextStatus]
+  )
+  await recordAuditLog({ actorUserId: ctx.user.id, eventType: "owner.tickets_bulk_updated", metadata: { action, count: rowCount ?? 0 } })
+  res.json({ ok: true, affected: rowCount ?? 0 })
+})
+
+adminSupportRouter.delete("/:id", async (req, res) => {
+  const ctx = req.authCtx!
+  const id = String(req.params.id ?? "").trim()
+  const pool = getPool()
+  const { rows: existing } = await pool.query<{ id: string; ticket_number: string }>(`SELECT "id","ticket_number" FROM "support_tickets" WHERE "id" = $1 LIMIT 1`, [id])
+  if (!existing[0]) { res.status(404).json({ error: "Ticket not found." }); return }
+  const { rows: atts } = await pool.query<{ storage_key: string }>(`SELECT "storage_key" FROM "support_ticket_attachments" WHERE "ticket_id" = $1`, [id])
+  await pool.query(`DELETE FROM "support_tickets" WHERE "id" = $1`, [id])
+  for (const a of atts) {
+    try { fs.unlinkSync(path.join(ATTACH_DIR, path.basename(a.storage_key))) } catch {}
+  }
+  await recordAuditLog({ actorUserId: ctx.user.id, targetId: id, eventType: "owner.ticket_deleted", metadata: { ticketNumber: existing[0].ticket_number } })
+  res.json({ ok: true, deleted: id })
 })

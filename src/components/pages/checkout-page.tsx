@@ -26,6 +26,7 @@ import {
 import { HOSTING_LOCATIONS } from "../../catalog/data"
 import { formatINR, getCycleLabel, getCycleSuffix } from "../../catalog/pricing"
 import { apiJson } from "../../lib/auth-client"
+import { usePublicLive } from "../../hooks/use-public-live"
 import { RouteLink } from "../../router"
 import { DiscordIcon } from "../brand"
 import { CopyButton } from "../ui/motion-primitives"
@@ -139,6 +140,9 @@ export function CheckoutPage({
     missingFields: string[]
   } | null>(null)
 
+  const [liveTick, setLiveTick] = React.useState(0)
+  usePublicLive(["locations", "mappings", "catalog"], () => setLiveTick((n) => n + 1))
+
   React.useEffect(() => {
     if (!order || storefrontApi.isPreviewMode) return
     let active = true
@@ -200,7 +204,7 @@ export function CheckoutPage({
     return () => {
       active = false
     }
-  }, [order?.kind, order?.planId, order?.location, order?.eggId])
+  }, [order?.kind, order?.planId, order?.location, order?.eggId, liveTick])
 
   React.useEffect(() => {
     if (!user || storefrontApi.isPreviewMode) {

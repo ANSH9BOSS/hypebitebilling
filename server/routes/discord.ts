@@ -441,6 +441,16 @@ export const discordCallbackHandler: import("express").RequestHandler = async (r
       await saveGuildMembershipStatus(existing.userId, joinResult)
     }
 
+    // Block suspended accounts from signing in via Discord OAuth
+    const { rows: suspRows } = await getPool().query<{ suspended_at: Date | null }>(
+      `SELECT "suspended_at" FROM "user" WHERE "id" = $1 LIMIT 1`,
+      [existing.userId]
+    )
+    if (suspRows[0]?.suspended_at) {
+      res.redirect(302, buildSafeUrl("/login", { error: "account_suspended" }))
+      return
+    }
+
     // Staff or MFA-enabled users must still pass authenticator MFA before getting a full session
     if (existing.twoFactorEnabled) {
       await createPendingMfaChallenge({ userId: existing.userId, returnTo, res })

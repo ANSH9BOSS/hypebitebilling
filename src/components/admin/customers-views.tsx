@@ -78,7 +78,19 @@ export function AdminCustomersManager({
   // Owners & deletions
   const [ownersData, setOwnersData] = React.useState<{ owners: Array<Record<string, unknown>>; invitations: Array<Record<string, unknown>> }>({ owners: [], invitations: [] })
   const [ownerInvite, setOwnerInvite] = React.useState({ name: "", email: "" })
+  const [promoteEmail, setPromoteEmail] = React.useState("")
   const [deletions, setDeletions] = React.useState<Array<Record<string, unknown>>>([])
+
+  // Inline password re-authentication modal (auto-retries pending sensitive action!)
+  const [reauthPrompt, setReauthPrompt] = React.useState<{
+    password: string
+    busy: boolean
+    error: string
+    retry: () => Promise<boolean>
+  } | null>(null)
+
+  // Suspend reason confirmation modal
+  const [suspendTarget, setSuspendTarget] = React.useState<{ id: string; name: string; reason: string } | null>(null)
 
   React.useEffect(() => { setStatusFilter(isSuspendedView ? "suspended" : "") }, [isSuspendedView])
 
@@ -123,9 +135,22 @@ export function AdminCustomersManager({
     else void loadList()
   }, [detailId, isOwnersView, isDeletionsView, loadDetail, loadOwners, loadDeletions, loadList])
 
-  const action = async (url: string, method: "POST" | "PUT" | "PATCH" | "DELETE", body: unknown, okMsg: string) => {
+  const action = async (url: string, method: "POST" | "PUT" | "PATCH" | "DELETE", body: unknown, okMsg: string): Promise<boolean> => {
     const r = await apiJson(url, { method, body: JSON.stringify(body) })
-    if (!r.ok) { onNotify(String((r.data as { error?: string })?.error ?? "Action failed."), true); return false }
+    const errPayload = r.data as { error?: string; code?: string } | null
+    if (!r.ok) {
+      if (r.status === 403 && errPayload?.code === "RECENT_AUTH_REQUIRED") {
+        setReauthPrompt({
+          password: "",
+          busy: false,
+          error: "",
+          retry: () => action(url, method, body, okMsg),
+        })
+        return false
+      }
+      onNotify(String(errPayload?.error ?? "Action failed."), true)
+      return false
+    }
     onNotify(okMsg)
     if (detailId) void loadDetail(detailId)
     else if (isOwnersView) void loadOwners()
@@ -134,20 +159,127 @@ export function AdminCustomersManager({
     return true
   }
 
+  const reauthModal = reauthPrompt ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          setReauthPrompt((p) => (p ? { ...p, busy: true, error: "" } : null))
+          const res = await apiJson<{ ok?: boolean; error?: string }>("/api/account/reauth", {
+            method: "POST",
+            body: JSON.stringify({ password: reauthPrompt.password }),
+          })
+          if (!res.ok) {
+            setReauthPrompt((p) => (p ? { ...p, busy: false, error: res.data?.error ?? "Incorrect password." } : null))
+            return
+          }
+          const retryFn = reauthPrompt.retry
+          setReauthPrompt(null)
+          onNotify("Password confirmed. Continuing action…")
+          void retryFn()
+        }}
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 space-y-4 shadow-2xl"
+      >
+        <div>
+          <h2 className="text-base font-semibold text-foreground">Confirm your password</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            For security, please re-enter your Owner account password to complete this sensitive action.
+          </p>
+        </div>
+        {reauthPrompt.error && (
+          <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {reauthPrompt.error}
+          </p>
+        )}
+        <input
+          type="password"
+          required
+          autoFocus
+          value={reauthPrompt.password}
+          onChange={(e) => setReauthPrompt((p) => (p ? { ...p, password: e.target.value } : null))}
+          placeholder="Current password"
+          className="h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground"
+        />
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setReauthPrompt(null)} className="h-9 rounded-xl border border-border px-4 text-xs">
+            Cancel
+          </button>
+          <button type="submit" disabled={reauthPrompt.busy} className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50">
+            {reauthPrompt.busy ? "Verifying…" : "Confirm & Continue"}
+          </button>
+        </div>
+      </form>
+    </div>
+  ) : null
+
+  const suspendModal = suspendTarget ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          const target = suspendTarget
+          setSuspendTarget(null)
+          await action(
+            `/api/admin/customers/${encodeURIComponent(target.id)}/suspend`,
+            "POST",
+            { reason: target.reason.trim() || "Administrative suspension" },
+            `${target.name} has been suspended and all active sessions were revoked.`
+          )
+        }}
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 space-y-4 shadow-2xl"
+      >
+        <div>
+          <h2 className="text-base font-semibold text-foreground">Suspend account</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            This will immediately revoke all active sessions and block sign-in for <strong className="text-foreground">{suspendTarget.name}</strong>.
+          </p>
+        </div>
+        <input
+          type="text"
+          value={suspendTarget.reason}
+          onChange={(e) => setSuspendTarget((p) => (p ? { ...p, reason: e.target.value } : null))}
+          placeholder="Suspension reason (e.g. Terms violation, unpaid dispute)"
+          className="h-10 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground"
+        />
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setSuspendTarget(null)} className="h-9 rounded-xl border border-border px-4 text-xs">
+            Cancel
+          </button>
+          <button type="submit" className="h-9 rounded-xl bg-destructive px-4 text-xs font-semibold text-destructive-foreground">
+            Suspend Account
+          </button>
+        </div>
+      </form>
+    </div>
+  ) : null
+
   if (isOwnersView) {
     return (
       <div className="space-y-5">
+        {reauthModal}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold text-foreground">Owner Account Management</h1>
             <p className="text-xs text-muted-foreground">Strict two-role model (Customer | Owner). Mandatory MFA and last-Owner protection enforced.</p>
           </div>
         </div>
-        <form onSubmit={(e) => { e.preventDefault(); void action("/api/admin/owners/invite", "POST", ownerInvite, "Owner invitation created (recent MFA checked).").then((ok) => ok && setOwnerInvite({ name: "", email: "" })) }} className="rounded-2xl border border-border bg-card p-5 flex flex-wrap gap-2">
-          <input required value={ownerInvite.name} onChange={(e) => setOwnerInvite({ ...ownerInvite, name: e.target.value })} placeholder="Owner full name" className="h-9 flex-1 min-w-[180px] rounded-xl border border-input bg-background px-3 text-xs" />
-          <input required type="email" value={ownerInvite.email} onChange={(e) => setOwnerInvite({ ...ownerInvite, email: e.target.value })} placeholder="owner@domain.com" className="h-9 flex-1 min-w-[200px] rounded-xl border border-input bg-background px-3 text-xs" />
-          <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Invite Owner</button>
-        </form>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <form onSubmit={(e) => { e.preventDefault(); void action("/api/admin/owners/invite", "POST", ownerInvite, "Owner invitation sent.").then((ok) => ok && setOwnerInvite({ name: "", email: "" })) }} className="rounded-2xl border border-border bg-card p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-foreground">Invite New Owner</h2>
+            <div className="flex flex-wrap gap-2">
+              <input required value={ownerInvite.name} onChange={(e) => setOwnerInvite({ ...ownerInvite, name: e.target.value })} placeholder="Owner full name" className="h-9 flex-1 min-w-[150px] rounded-xl border border-input bg-background px-3 text-xs" />
+              <input required type="email" value={ownerInvite.email} onChange={(e) => setOwnerInvite({ ...ownerInvite, email: e.target.value })} placeholder="owner@domain.com" className="h-9 flex-1 min-w-[180px] rounded-xl border border-input bg-background px-3 text-xs" />
+              <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Invite Owner</button>
+            </div>
+          </form>
+          <form onSubmit={(e) => { e.preventDefault(); void action("/api/admin/owners/promote", "POST", { email: promoteEmail }, "Account promoted to Owner.").then((ok) => ok && setPromoteEmail("")) }} className="rounded-2xl border border-border bg-card p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-foreground">Promote Existing Account</h2>
+            <div className="flex flex-wrap gap-2">
+              <input required type="email" value={promoteEmail} onChange={(e) => setPromoteEmail(e.target.value)} placeholder="Existing customer email" className="h-9 flex-1 min-w-[200px] rounded-xl border border-input bg-background px-3 text-xs" />
+              <button type="submit" className="h-9 rounded-xl border border-silver/45 bg-accent px-4 text-xs font-semibold text-foreground">Promote</button>
+            </div>
+          </form>
+        </div>
         <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
           <h2 className="text-sm font-semibold text-foreground">Active Owners ({ownersData.owners.length})</h2>
           <div className="divide-y divide-border text-xs">
@@ -162,6 +294,22 @@ export function AdminCustomersManager({
             ))}
           </div>
         </div>
+        {ownersData.invitations.length > 0 && (
+          <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-foreground">Pending Invitations ({ownersData.invitations.length})</h2>
+            <div className="divide-y divide-border text-xs">
+              {ownersData.invitations.map((inv) => (
+                <div key={String(inv.id)} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div>
+                    <p className="font-medium text-foreground">{String(inv.name)} <span className="font-mono text-muted-foreground">({String(inv.email)})</span></p>
+                    <p className="text-[11px] text-muted-foreground">Status: {String(inv.status)} · Expires {fmtDate(inv.expires_at)}</p>
+                  </div>
+                  <button type="button" onClick={() => void action(`/api/admin/owners/invitations/${encodeURIComponent(String(inv.id))}`, "DELETE", {}, "Invitation cancelled.")} className="rounded-lg border border-border px-3 py-1 text-[11px] text-muted-foreground hover:text-destructive">Cancel</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -223,6 +371,8 @@ export function AdminCustomersManager({
     const tabs = ["overview", "services", "invoices", "payments", "tickets", "sessions", "restrictions", "notes", "grants", "notify", "activity"]
     return (
       <div className="space-y-5">
+        {reauthModal}
+        {suspendModal}
         <div className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-border bg-card p-5">
           <div>
             <RouteLink to="/admin/customers" className="text-[11px] text-muted-foreground hover:underline">← Back to customers</RouteLink>
@@ -237,7 +387,7 @@ export function AdminCustomersManager({
             {c.suspended_at ? (
               <button type="button" onClick={() => void action(`/api/admin/customers/${encodeURIComponent(String(c.id))}/restore`, "POST", { reason: "Owner restore" }, "Account restored.")} className="inline-flex h-8 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground"><UserCheck className="size-3.5" /> Restore</button>
             ) : (
-              <button type="button" onClick={() => void action(`/api/admin/customers/${encodeURIComponent(String(c.id))}/suspend`, "POST", { reason: "Owner suspension" }, "Account suspended.")} className="inline-flex h-8 items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-3 text-xs font-semibold text-destructive"><UserX className="size-3.5" /> Suspend</button>
+              <button type="button" onClick={() => setSuspendTarget({ id: String(c.id), name: String(c.name || c.email), reason: "" })} className="inline-flex h-8 items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-3 text-xs font-semibold text-destructive"><UserX className="size-3.5" /> Suspend</button>
             )}
           </div>
         </div>
@@ -356,6 +506,8 @@ export function AdminCustomersManager({
 
   return (
     <div className="space-y-5">
+      {reauthModal}
+      {suspendModal}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-foreground">{isSuspendedView ? "Suspended Accounts" : "Customer & Account Management"}</h1>
@@ -420,6 +572,7 @@ export function AdminCustomersManager({
                   <th className="py-2 pr-3">Services</th>
                   <th className="py-2 pr-3">Spent / Due</th>
                   <th className="py-2 pr-3">Joined</th>
+                  <th className="py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -442,6 +595,25 @@ export function AdminCustomersManager({
                     <td className="py-2.5 pr-3 font-mono">{String(c.service_count ?? 0)}</td>
                     <td className="py-2.5 pr-3 font-mono">{inr(c.lifetime_spent_paise)} / {inr(c.outstanding_paise)}</td>
                     <td className="py-2.5 pr-3 text-muted-foreground">{fmtDate(c.createdAt)}</td>
+                    <td className="py-2.5 text-right whitespace-nowrap">
+                      {c.suspended_at ? (
+                        <button
+                          type="button"
+                          onClick={() => void action(`/api/admin/customers/${encodeURIComponent(String(c.id))}/restore`, "POST", { reason: "Owner restore" }, `${String(c.name)} restored.`)}
+                          className="rounded-lg border border-success/40 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success hover:bg-success/20"
+                        >
+                          Restore
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setSuspendTarget({ id: String(c.id), name: String(c.name || c.email), reason: "" })}
+                          className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20"
+                        >
+                          Suspend
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
