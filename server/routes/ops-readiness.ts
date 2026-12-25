@@ -4,6 +4,7 @@ import { z } from "zod"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { runPaymentReconciliationSweep } from "../jobs/payment-reconciler.ts"
+import { getCacheMetrics, invalidateCachePrefix } from "../lib/redis-cache.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireOnboardingComplete, requireOwner, requireRecentAuth } from "../middleware/auth.ts"
 
@@ -13,6 +14,21 @@ opsReadinessRouter.use(requireOnboardingComplete, requireOwner)
 // =========================================================
 // PHASE 1: BACKUP & DISASTER RECOVERY DASHBOARD
 // =========================================================
+
+opsReadinessRouter.get("/cache/metrics", (_req, res) => {
+  res.json(getCacheMetrics())
+})
+
+opsReadinessRouter.post("/cache/invalidate", async (req, res) => {
+  const prefix = typeof req.body?.prefix === "string" ? req.body.prefix.trim() : ""
+  const allowed = new Set(["website:", "catalog:", "kb:", "node:", "analytics:"])
+  const targets = prefix && allowed.has(prefix) ? [prefix] : Array.from(allowed)
+  let deleted = 0
+  for (const t of targets) {
+    deleted += await invalidateCachePrefix(t)
+  }
+  res.json({ ok: true, clearedPrefixes: targets, deletedKeys: deleted })
+})
 
 opsReadinessRouter.get("/backups/full", async (_req, res) => {
   const pool = getPool()

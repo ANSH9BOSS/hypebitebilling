@@ -2,6 +2,7 @@ import { Router } from "express"
 import { z } from "zod"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { creditWallet } from "../lib/automation.ts"
+import { CACHE_TTLS, cacheAside } from "../lib/redis-cache.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireAuth, requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
 
@@ -13,20 +14,25 @@ export const adminAnalyticsMaintSlaRouter = Router()
 // =========================================================
 
 publicMaintRouter.get("/maintenance/status", async (_req, res) => {
-  const pool = getPool()
-  const [stateRes, winRes] = await Promise.all([
-    pool.query(`SELECT "global_enabled","title","message","estimated_end_at","updated_at" FROM "maintenance_state" WHERE "id" = 'default' LIMIT 1`),
-    pool.query(
-      `SELECT "id","title","description","location","scope","affected_categories","starts_at","ends_at","estimated_completion_at","status"
-       FROM "maintenance_windows"
-       WHERE "status" IN ('scheduled','active') AND "ends_at" >= now()
-       ORDER BY "starts_at" ASC LIMIT 20`
-    ),
-  ])
-  res.json({
-    global: stateRes.rows[0] ?? { global_enabled: false, title: "Scheduled Maintenance", message: "", estimated_end_at: null },
-    windows: winRes.rows,
+  const { data, cacheStatus } = await cacheAside("website:maintenance", CACHE_TTLS.publicStats, async () => {
+    const pool = getPool()
+    const [stateRes, winRes] = await Promise.all([
+      pool.query(`SELECT "global_enabled","title","message","estimated_end_at","updated_at" FROM "maintenance_state" WHERE "id" = 'default' LIMIT 1`),
+      pool.query(
+        `SELECT "id","title","description","location","scope","affected_categories","starts_at","ends_at","estimated_completion_at","status"
+         FROM "maintenance_windows"
+         WHERE "status" IN ('scheduled','active') AND "ends_at" >= now()
+         ORDER BY "starts_at" ASC LIMIT 20`
+      ),
+    ])
+    return {
+      global: stateRes.rows[0] ?? { global_enabled: false, title: "Scheduled Maintenance", message: "", estimated_end_at: null },
+      windows: winRes.rows,
+    }
   })
+  res.setHeader("X-Cache", cacheStatus)
+  res.setHeader("Cache-Control", "public, max-age=30")
+  res.json(data)
 })
 
 adminAnalyticsMaintSlaRouter.use(requireOnboardingComplete, requireOwner)
@@ -36,125 +42,129 @@ adminAnalyticsMaintSlaRouter.use(requireOnboardingComplete, requireOwner)
 // =========================================================
 
 adminAnalyticsMaintSlaRouter.get("/analytics/full", async (req, res) => {
-  const pool = getPool()
   const days = Math.max(1, Math.min(365, Number(req.query.days ?? 30) || 30))
+  const { data, cacheStatus } = await cacheAside(`analytics:full:${days}`, CACHE_TTLS.adminAnalytics, async () => {
+    const pool = getPool()
+    const [revRes, prevRevRes, expRes, custRes, svcRes, topPlansRes, catRevRes, feesRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COALESCE(SUM("amount_due_paise"), 0)::bigint AS gross_paise,
+           COUNT(*)::int AS paid_invoices
+         FROM "invoices"
+         WHERE "status" = 'paid' AND COALESCE("paid_at","updated_at") >= now() - ($1::int * interval '1 day')`,
+        [days]
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM("amount_due_paise"), 0)::bigint AS prev_gross_paise
+         FROM "invoices"
+         WHERE "status" = 'paid'
+           AND COALESCE("paid_at","updated_at") >= now() - ($1::int * 2 * interval '1 day')
+           AND COALESCE("paid_at","updated_at") < now() - ($1::int * interval '1 day')`,
+        [days]
+      ),
+      pool.query(
+        `SELECT
+           COALESCE(SUM(CASE
+             WHEN "recurring" AND "billing_cycle" = 'yearly' THEN ("amount_paise" * $1::numeric / 365)::bigint
+             WHEN "recurring" AND "billing_cycle" = 'weekly' THEN ("amount_paise" * $1::numeric / 7)::bigint
+             WHEN "recurring" THEN ("amount_paise" * $1::numeric / 30)::bigint
+             WHEN "incurred_at" >= now() - ($1::int * interval '1 day') THEN "amount_paise"
+             ELSE 0 END), 0)::bigint AS expenses_paise
+         FROM "operating_expenses"`,
+        [days]
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS total_customers,
+           COUNT(*) FILTER (WHERE "createdAt" >= now() - ($1::int * interval '1 day'))::int AS new_customers,
+           (SELECT COUNT(DISTINCT "user_id")::int FROM "services" WHERE "status" = 'active') AS active_customers,
+           (SELECT COUNT(*)::int FROM (SELECT "user_id" FROM "invoices" WHERE "status" = 'paid' GROUP BY "user_id" HAVING COUNT(*) > 1) t) AS returning_customers,
+           (SELECT COUNT(*)::int FROM "invoices" WHERE "status" = 'refunded') AS refunded_count,
+           (SELECT COALESCE(SUM("amount_due_paise"), 0)::bigint FROM "invoices" WHERE "status" = 'refunded') AS refunded_paise,
+           (SELECT COALESCE(SUM("amount_due_paise"), 0)::bigint FROM "invoices" WHERE "status" = 'awaiting_payment') AS outstanding_paise
+         FROM "user"`,
+        [days]
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE "status" = 'active')::int AS active_services,
+           COUNT(*) FILTER (WHERE "status" = 'suspended')::int AS suspended_services,
+           COUNT(*) FILTER (WHERE "billing_status" = 'expired')::int AS expired_services,
+           COALESCE(SUM(CASE
+             WHEN "status" = 'active' AND "is_complimentary" = false AND "renewal_price_paise" > 0 THEN
+               CASE WHEN "billing_cycle" = 'yearly' THEN "renewal_price_paise" / 12
+                    WHEN "billing_cycle" = 'weekly' THEN "renewal_price_paise" * 4
+                    ELSE "renewal_price_paise" END
+             ELSE 0 END), 0)::bigint AS mrr_paise
+         FROM "services"`
+      ),
+      pool.query(
+        `SELECT COALESCE("plan_id",'unknown') AS plan_id, COALESCE("plan_name",'Plan') AS plan_name,
+                COUNT(*)::int AS sales, COALESCE(SUM("amount_due_paise"), 0)::bigint AS revenue_paise
+         FROM "invoices" WHERE "status" = 'paid'
+         GROUP BY 1, 2 ORDER BY revenue_paise DESC LIMIT 8`
+      ),
+      pool.query(
+        `SELECT COALESCE("product_kind",'other') AS category,
+                COUNT(*)::int AS sales, COALESCE(SUM("amount_due_paise"), 0)::bigint AS revenue_paise
+         FROM "invoices" WHERE "status" = 'paid'
+         GROUP BY 1 ORDER BY revenue_paise DESC`
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM("fees_paise"), 0)::bigint AS fees_paise
+         FROM "invoices" WHERE "status" = 'paid' AND COALESCE("paid_at","updated_at") >= now() - ($1::int * interval '1 day')`,
+        [days]
+      ),
+    ])
 
-  const [revRes, prevRevRes, expRes, custRes, svcRes, topPlansRes, catRevRes, feesRes] = await Promise.all([
-    pool.query(
-      `SELECT
-         COALESCE(SUM("amount_due_paise"), 0)::bigint AS gross_paise,
-         COUNT(*)::int AS paid_invoices
-       FROM "invoices"
-       WHERE "status" = 'paid' AND COALESCE("paid_at","updated_at") >= now() - ($1::int * interval '1 day')`,
-      [days]
-    ),
-    pool.query(
-      `SELECT COALESCE(SUM("amount_due_paise"), 0)::bigint AS prev_gross_paise
-       FROM "invoices"
-       WHERE "status" = 'paid'
-         AND COALESCE("paid_at","updated_at") >= now() - ($1::int * 2 * interval '1 day')
-         AND COALESCE("paid_at","updated_at") < now() - ($1::int * interval '1 day')`,
-      [days]
-    ),
-    pool.query(
-      `SELECT
-         COALESCE(SUM(CASE
-           WHEN "recurring" AND "billing_cycle" = 'yearly' THEN ("amount_paise" * $1::numeric / 365)::bigint
-           WHEN "recurring" AND "billing_cycle" = 'weekly' THEN ("amount_paise" * $1::numeric / 7)::bigint
-           WHEN "recurring" THEN ("amount_paise" * $1::numeric / 30)::bigint
-           WHEN "incurred_at" >= now() - ($1::int * interval '1 day') THEN "amount_paise"
-           ELSE 0 END), 0)::bigint AS expenses_paise
-       FROM "operating_expenses"`,
-      [days]
-    ),
-    pool.query(
-      `SELECT
-         COUNT(*)::int AS total_customers,
-         COUNT(*) FILTER (WHERE "createdAt" >= now() - ($1::int * interval '1 day'))::int AS new_customers,
-         (SELECT COUNT(DISTINCT "user_id")::int FROM "services" WHERE "status" = 'active') AS active_customers,
-         (SELECT COUNT(*)::int FROM (SELECT "user_id" FROM "invoices" WHERE "status" = 'paid' GROUP BY "user_id" HAVING COUNT(*) > 1) t) AS returning_customers,
-         (SELECT COUNT(*)::int FROM "invoices" WHERE "status" = 'refunded') AS refunded_count,
-         (SELECT COALESCE(SUM("amount_due_paise"), 0)::bigint FROM "invoices" WHERE "status" = 'refunded') AS refunded_paise,
-         (SELECT COALESCE(SUM("amount_due_paise"), 0)::bigint FROM "invoices" WHERE "status" = 'awaiting_payment') AS outstanding_paise
-       FROM "user"`,
-      [days]
-    ),
-    pool.query(
-      `SELECT
-         COUNT(*) FILTER (WHERE "status" = 'active')::int AS active_services,
-         COUNT(*) FILTER (WHERE "status" = 'suspended')::int AS suspended_services,
-         COUNT(*) FILTER (WHERE "billing_status" = 'expired')::int AS expired_services,
-         COALESCE(SUM(CASE
-           WHEN "status" = 'active' AND "is_complimentary" = false AND "renewal_price_paise" > 0 THEN
-             CASE WHEN "billing_cycle" = 'yearly' THEN "renewal_price_paise" / 12
-                  WHEN "billing_cycle" = 'weekly' THEN "renewal_price_paise" * 4
-                  ELSE "renewal_price_paise" END
-           ELSE 0 END), 0)::bigint AS mrr_paise
-       FROM "services"`
-    ),
-    pool.query(
-      `SELECT COALESCE("plan_id",'unknown') AS plan_id, COALESCE("plan_name",'Plan') AS plan_name,
-              COUNT(*)::int AS sales, COALESCE(SUM("amount_due_paise"), 0)::bigint AS revenue_paise
-       FROM "invoices" WHERE "status" = 'paid'
-       GROUP BY 1, 2 ORDER BY revenue_paise DESC LIMIT 8`
-    ),
-    pool.query(
-      `SELECT COALESCE("product_kind",'other') AS category,
-              COUNT(*)::int AS sales, COALESCE(SUM("amount_due_paise"), 0)::bigint AS revenue_paise
-       FROM "invoices" WHERE "status" = 'paid'
-       GROUP BY 1 ORDER BY revenue_paise DESC`
-    ),
-    pool.query(
-      `SELECT COALESCE(SUM("fees_paise"), 0)::bigint AS fees_paise
-       FROM "invoices" WHERE "status" = 'paid' AND COALESCE("paid_at","updated_at") >= now() - ($1::int * interval '1 day')`,
-      [days]
-    ),
-  ])
+    const grossPaise = Number(revRes.rows[0]?.gross_paise ?? 0)
+    const prevGrossPaise = Number(prevRevRes.rows[0]?.prev_gross_paise ?? 0)
+    const expensesPaise = Number(expRes.rows[0]?.expenses_paise ?? 0)
+    const feesPaise = Number(feesRes.rows[0]?.fees_paise ?? 0)
+    const refundedPaise = Number(custRes.rows[0]?.refunded_paise ?? 0)
+    const netPaise = grossPaise - feesPaise - refundedPaise
+    const profitPaise = netPaise - expensesPaise
+    const mrrPaise = Number(svcRes.rows[0]?.mrr_paise ?? 0)
+    const arrPaise = mrrPaise * 12
+    const totalCustomers = Math.max(1, Number(custRes.rows[0]?.total_customers ?? 0))
 
-  const grossPaise = Number(revRes.rows[0]?.gross_paise ?? 0)
-  const prevGrossPaise = Number(prevRevRes.rows[0]?.prev_gross_paise ?? 0)
-  const expensesPaise = Number(expRes.rows[0]?.expenses_paise ?? 0)
-  const feesPaise = Number(feesRes.rows[0]?.fees_paise ?? 0)
-  const refundedPaise = Number(custRes.rows[0]?.refunded_paise ?? 0)
-  const netPaise = grossPaise - feesPaise - refundedPaise
-  const profitPaise = netPaise - expensesPaise
-  const mrrPaise = Number(svcRes.rows[0]?.mrr_paise ?? 0)
-  const arrPaise = mrrPaise * 12
-  const totalCustomers = Math.max(1, Number(custRes.rows[0]?.total_customers ?? 0))
-
-  res.json({
-    rangeDays: days,
-    financial: {
-      grossRevenuePaise: grossPaise,
-      prevPeriodGrossPaise: prevGrossPaise,
-      gatewayFeesPaise: feesPaise,
-      refundedPaise,
-      netRevenuePaise: netPaise,
-      expensesPaise,
-      profitPaise,
-      profitMarginPct: netPaise > 0 ? Number(((profitPaise / netPaise) * 100).toFixed(1)) : 0,
-      mrrPaise,
-      arrPaise,
-      forecastNextMonthPaise: mrrPaise,
-      forecastIsEstimate: true,
-      arpuPaise: Math.round(grossPaise / totalCustomers),
-      outstandingPaise: Number(custRes.rows[0]?.outstanding_paise ?? 0),
-      paidInvoices: Number(revRes.rows[0]?.paid_invoices ?? 0),
-    },
-    customers: {
-      total: Number(custRes.rows[0]?.total_customers ?? 0),
-      newInPeriod: Number(custRes.rows[0]?.new_customers ?? 0),
-      active: Number(custRes.rows[0]?.active_customers ?? 0),
-      returning: Number(custRes.rows[0]?.returning_customers ?? 0),
-    },
-    hosting: {
-      activeServices: Number(svcRes.rows[0]?.active_services ?? 0),
-      suspendedServices: Number(svcRes.rows[0]?.suspended_services ?? 0),
-      expiredServices: Number(svcRes.rows[0]?.expired_services ?? 0),
-      topPlans: topPlansRes.rows.map((r) => ({ ...r, revenue_paise: Number(r.revenue_paise) })),
-      byCategory: catRevRes.rows.map((r) => ({ ...r, revenue_paise: Number(r.revenue_paise) })),
-    },
+    return {
+      rangeDays: days,
+      financial: {
+        grossRevenuePaise: grossPaise,
+        prevPeriodGrossPaise: prevGrossPaise,
+        gatewayFeesPaise: feesPaise,
+        refundedPaise,
+        netRevenuePaise: netPaise,
+        expensesPaise,
+        profitPaise,
+        profitMarginPct: netPaise > 0 ? Number(((profitPaise / netPaise) * 100).toFixed(1)) : 0,
+        mrrPaise,
+        arrPaise,
+        forecastNextMonthPaise: mrrPaise,
+        forecastIsEstimate: true,
+        arpuPaise: Math.round(grossPaise / totalCustomers),
+        outstandingPaise: Number(custRes.rows[0]?.outstanding_paise ?? 0),
+        paidInvoices: Number(revRes.rows[0]?.paid_invoices ?? 0),
+      },
+      customers: {
+        total: Number(custRes.rows[0]?.total_customers ?? 0),
+        newInPeriod: Number(custRes.rows[0]?.new_customers ?? 0),
+        active: Number(custRes.rows[0]?.active_customers ?? 0),
+        returning: Number(custRes.rows[0]?.returning_customers ?? 0),
+      },
+      hosting: {
+        activeServices: Number(svcRes.rows[0]?.active_services ?? 0),
+        suspendedServices: Number(svcRes.rows[0]?.suspended_services ?? 0),
+        expiredServices: Number(svcRes.rows[0]?.expired_services ?? 0),
+        topPlans: topPlansRes.rows.map((r) => ({ ...r, revenue_paise: Number(r.revenue_paise) })),
+        byCategory: catRevRes.rows.map((r) => ({ ...r, revenue_paise: Number(r.revenue_paise) })),
+      },
+    }
   })
+
+  res.setHeader("X-Cache", cacheStatus)
+  res.json(data)
 })
 
 adminAnalyticsMaintSlaRouter.get("/expenses", async (_req, res) => {

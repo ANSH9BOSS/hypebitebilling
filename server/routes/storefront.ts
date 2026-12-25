@@ -12,6 +12,8 @@ import { getPool, withTransaction } from "../db/pool.ts"
 import { getAutomationSettings, reserveCheckoutCapacity } from "../lib/automation.ts"
 import { reserveCouponAtomically, validateCouponForOrder } from "../lib/coupons.ts"
 import { isStaffRole } from "../lib/roles.ts"
+import { buildPageMeta, parseStrictPagination } from "../lib/pagination.ts"
+import { CACHE_TTLS, cacheAside } from "../lib/redis-cache.ts"
 import { generateId, getClientIp, getUserAgent, recordAuditLog } from "../lib/security.ts"
 import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
@@ -97,40 +99,68 @@ function mapInvoiceRow(row: InvoiceRow, notifications: NotificationDelivery[]): 
   }
 }
 
-async function fetchInvoiceNotifications(invoiceId: string, customerEmail: string): Promise<NotificationDelivery[]> {
+async function fetchInvoiceNotificationsBatch(
+  invoices: Array<{ id: string; customer_email: string }>
+): Promise<Map<string, NotificationDelivery[]>> {
+  const result = new Map<string, NotificationDelivery[]>()
+  if (invoices.length === 0) return result
+
+  const emailById = new Map<string, string>()
+  const ids: string[] = []
+  for (const inv of invoices) {
+    ids.push(inv.id)
+    emailById.set(inv.id, inv.customer_email)
+    result.set(inv.id, [])
+  }
+
   const { rows } = await getPool().query<{
+    invoice_id: string | null
     channel: "email" | "discord_dm"
     status: string
     recipient_address: string
     last_error: string | null
   }>(
-    `SELECT "channel", "status", "recipient_address", "last_error"
+    `SELECT COALESCE("payload"->>'invoiceId', split_part("idempotency_key", ':', 4)) AS invoice_id,
+            "channel", "status", "recipient_address", "last_error"
      FROM "notification_jobs"
      WHERE "domain" = 'billing'
        AND "event_type" = 'billing.invoice_created'
-       AND ("idempotency_key" LIKE $1 OR "payload"->>'invoiceId' = $2)
+       AND ("payload"->>'invoiceId' = ANY($1::text[]) OR split_part("idempotency_key", ':', 4) = ANY($1::text[]))
      ORDER BY "created_at" ASC`,
-    [`billing:invoice_created:%:${invoiceId}`, invoiceId]
+    [ids]
   )
 
-  return rows.map((r) => ({
-    channel: r.channel,
-    status: "queued",
-    target: r.channel === "email" ? customerEmail : `Discord ID ${r.recipient_address}`,
-    note:
-      r.status === "sent"
-        ? "Delivered."
-        : r.status === "dead_letter"
-          ? r.last_error || "Delivery unavailable; check Account Security."
-          : r.status === "failed"
-            ? "Retrying delivery automatically."
-            : "Queued for delivery.",
-  }))
+  for (const r of rows) {
+    if (!r.invoice_id || !result.has(r.invoice_id)) continue
+    const customerEmail = emailById.get(r.invoice_id) ?? ""
+    result.get(r.invoice_id)!.push({
+      channel: r.channel,
+      status: "queued",
+      target: r.channel === "email" ? customerEmail : `Discord ID ${r.recipient_address}`,
+      note:
+        r.status === "sent"
+          ? "Delivered."
+          : r.status === "dead_letter"
+            ? r.last_error || "Delivery unavailable; check Account Security."
+            : r.status === "failed"
+              ? "Retrying delivery automatically."
+              : "Queued for delivery.",
+    })
+  }
+  return result
 }
 
-// GET /api/storefront/catalog — Public authoritative catalog
-storefrontRouter.get("/catalog", (_req, res) => {
-  res.json(getOfficialCatalogBundle())
+async function fetchInvoiceNotifications(invoiceId: string, customerEmail: string): Promise<NotificationDelivery[]> {
+  const map = await fetchInvoiceNotificationsBatch([{ id: invoiceId, customer_email: customerEmail }])
+  return map.get(invoiceId) ?? []
+}
+
+// GET /api/storefront/catalog — Public authoritative catalog (Redis cached, revalidated on checkout)
+storefrontRouter.get("/catalog", async (_req, res) => {
+  const { data, cacheStatus } = await cacheAside("catalog:official", CACHE_TTLS.plans, async () => getOfficialCatalogBundle())
+  res.setHeader("X-Cache", cacheStatus)
+  res.setHeader("Cache-Control", "public, max-age=60")
+  res.json(data)
 })
 
 // POST /api/storefront/quotes — Server-authoritative integer-paise quote
@@ -715,22 +745,51 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
   })
 })
 
-// GET /api/storefront/invoices — Owning customer's invoices (or all for staff with ?scope=all)
+// GET /api/storefront/invoices — Paginated, zero-N+1 owning customer's invoices (or all for staff with ?scope=all)
 storefrontRouter.get("/invoices", requireAuth, async (req, res) => {
   const ctx = req.authCtx!
   const allowAll = req.query.scope === "all" && isStaffRole(ctx.user.role)
+  const { page, limit, offset } = parseStrictPagination(req.query as Record<string, unknown>, 20, 100)
+  const search = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80) : ""
+  const statusFilter = typeof req.query.status === "string" ? req.query.status.trim().slice(0, 40) : ""
 
-  const { rows } = allowAll
-    ? await getPool().query<InvoiceRow>(`SELECT * FROM "invoices" ORDER BY "created_at" DESC LIMIT 100`)
-    : await getPool().query<InvoiceRow>(
-        `SELECT * FROM "invoices" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT 100`,
-        [ctx.user.id]
-      )
+  const conds: string[] = []
+  const params: unknown[] = []
+  if (!allowAll) {
+    params.push(ctx.user.id)
+    conds.push(`"user_id" = $${params.length}`)
+  }
+  if (statusFilter && statusFilter !== "all") {
+    params.push(statusFilter)
+    conds.push(`"status" = $${params.length}`)
+  }
+  if (search) {
+    params.push(`%${search}%`)
+    conds.push(`("invoice_number" ILIKE $${params.length} OR "plan_name" ILIKE $${params.length} OR "customer_email" ILIKE $${params.length})`)
+  }
+  const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : ""
 
-  const results: InvoiceRecord[] = []
-  for (const row of rows) {
-    const notifications = await fetchInvoiceNotifications(row.id, row.customer_email)
-    results.push(mapInvoiceRow(row, notifications))
+  const [{ rows }, { rows: cntRows }] = await Promise.all([
+    getPool().query<InvoiceRow>(
+      `SELECT * FROM "invoices" ${where} ORDER BY "created_at" DESC, "id" DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
+    ),
+    getPool().query<{ total: string }>(`SELECT COUNT(*)::text AS total FROM "invoices" ${where}`, params),
+  ])
+
+  const total = Number(cntRows[0]?.total ?? rows.length)
+  const notifMap = await fetchInvoiceNotificationsBatch(rows)
+  const results = rows.map((row) => mapInvoiceRow(row, notifMap.get(row.id) ?? []))
+  const meta = buildPageMeta(total, page, limit)
+
+  res.setHeader("X-Total-Count", String(meta.total))
+  res.setHeader("X-Page", String(meta.page))
+  res.setHeader("X-Limit", String(meta.limit))
+  res.setHeader("X-Total-Pages", String(meta.totalPages))
+
+  if (req.query.paginated === "1") {
+    res.json({ items: results, ...meta })
+    return
   }
   res.json(results)
 })

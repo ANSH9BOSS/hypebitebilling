@@ -23,24 +23,29 @@ export function BrandedPlanMedia({
   alt,
   width = 960,
   height = 540,
-  loading,
+  loading = "lazy",
   className = "aspect-[16/9] w-full",
   logoSizeClassName = "h-[60%] max-h-36 w-auto",
   hoverZoom = false,
 }: BrandedPlanMediaProps) {
+  const [failed, setFailed] = React.useState(false)
   return (
     <div className={`relative overflow-hidden bg-[#09090b] ${className}`}>
-      <img
-        src={src}
-        alt={alt}
-        width={width}
-        height={height}
-        loading={loading}
-        referrerPolicy="no-referrer"
-        className={`h-full w-full scale-[1.09] object-cover object-center blur-[3.5px] brightness-[0.82] transition-transform duration-300 ${
-          hoverZoom ? "group-hover:scale-[1.13]" : ""
-        }`}
-      />
+      {!failed && (
+        <img
+          src={src}
+          alt={alt}
+          width={width}
+          height={height}
+          loading={loading}
+          decoding="async"
+          onError={() => setFailed(true)}
+          referrerPolicy="no-referrer"
+          className={`h-full w-full scale-[1.09] object-cover object-center blur-[3.5px] brightness-[0.82] transition-transform duration-300 ${
+            hoverZoom ? "group-hover:scale-[1.13]" : ""
+          }`}
+        />
+      )}
 
       {/* Balanced radial scrim keeps subject colors rich while ensuring crisp logo contrast */}
       <div
@@ -55,6 +60,8 @@ export function BrandedPlanMedia({
         aria-hidden="true"
         width={220}
         height={220}
+        loading={loading}
+        decoding="async"
         referrerPolicy="no-referrer"
         className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 select-none object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.55)] ${logoSizeClassName}`}
       />

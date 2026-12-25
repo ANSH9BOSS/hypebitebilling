@@ -17,6 +17,12 @@ const envSchema = z.object({
   DATABASE_SSL: booleanEnv,
   DATABASE_POOL_MAX: z.coerce.number().int().positive().default(10),
 
+  // Isolated Redis cache (public/aggregate cache only; never authoritative for balances/payments/auth)
+  REDIS_CACHE_ENABLED: booleanEnv,
+  REDIS_URL: z.string().optional(),
+  REDIS_KEY_PREFIX: z.string().default("hb:cache:"),
+  REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(2500),
+
   BETTER_AUTH_SECRET: z.string().min(16).optional(),
   SESSION_COOKIE_PREFIX: z.string().default("hypebite"),
   SESSION_EXPIRES_IN_SECONDS: z.coerce.number().int().positive().default(60 * 60 * 24 * 7), // 7 days
@@ -133,6 +139,7 @@ export const config = {
       ? [canonicalAppUrl]
       : [canonicalAppUrl, "http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5173"],
   cookieSecure: isProduction || canonicalAppUrl.startsWith("https://"),
+  redisCacheConfigured: Boolean(parsed.REDIS_CACHE_ENABLED && parsed.REDIS_URL?.trim()),
 } as const
 
 export type AppConfig = typeof config

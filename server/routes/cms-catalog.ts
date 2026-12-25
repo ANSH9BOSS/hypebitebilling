@@ -3,6 +3,7 @@ import { z } from "zod"
 import { importOfficialCatalogIntoDb, recordCatalogHistory } from "../catalog/import-official.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { broadcastPublicEvent, registerPublicLiveSse, type PublicLiveTopic } from "../lib/live-bus.ts"
+import { CACHE_TTLS, cacheAside, invalidateCachePrefix } from "../lib/redis-cache.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
 
@@ -15,6 +16,9 @@ adminCmsCatalogRouter.use(requireOnboardingComplete, requireOwner)
 let cmsCacheVersion = Date.now()
 export function bumpCmsCacheVersion(topic: PublicLiveTopic = "settings") {
   cmsCacheVersion = Date.now()
+  void invalidateCachePrefix("website:")
+  void invalidateCachePrefix("catalog:")
+  void invalidateCachePrefix("node:")
   broadcastPublicEvent(topic)
 }
 
@@ -47,82 +51,94 @@ async function publishDueScheduledHero() {
 }
 
 publicCmsRouter.get("/public/hero", async (_req, res) => {
-  await publishDueScheduledHero()
-  const { rows } = await getPool().query(
-    `SELECT "id","version_number","hero_headline","hero_subcopy","primary_cta_label","primary_cta_href",
-            "hero_artwork_key","homepage_banner_text","homepage_banner_href","hero_config_json","published_at"
-     FROM "storefront_content_versions"
-     WHERE "status" = 'published'
-     ORDER BY "published_at" DESC NULLS LAST, "version_number" DESC LIMIT 1`
-  )
+  const { data, cacheStatus } = await cacheAside("website:hero", CACHE_TTLS.website, async () => {
+    await publishDueScheduledHero()
+    const { rows } = await getPool().query(
+      `SELECT "id","version_number","hero_headline","hero_subcopy","primary_cta_label","primary_cta_href",
+              "hero_artwork_key","homepage_banner_text","homepage_banner_href","hero_config_json","published_at"
+       FROM "storefront_content_versions"
+       WHERE "status" = 'published'
+       ORDER BY "published_at" DESC NULLS LAST, "version_number" DESC LIMIT 1`
+    )
+    return { version: cmsCacheVersion, hero: rows[0] ?? null }
+  })
+  res.setHeader("X-Cache", cacheStatus)
   res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30")
-  res.json({ version: cmsCacheVersion, hero: rows[0] ?? null })
+  res.json(data)
 })
 
 publicCmsRouter.get("/public/website", async (_req, res) => {
-  await publishDueScheduledHero()
-  const pool = getPool()
-  const [heroRes, settingsRes, sectionsRes] = await Promise.all([
-    pool.query(`SELECT * FROM "storefront_content_versions" WHERE "status" = 'published' ORDER BY "published_at" DESC NULLS LAST LIMIT 1`),
-    pool.query(`SELECT "key","value_json" FROM "website_settings"`),
-    pool.query(`SELECT * FROM "homepage_sections" WHERE "enabled" = true AND ("scheduled_at" IS NULL OR "scheduled_at" <= now()) ORDER BY "sort_order" ASC`),
-  ])
-  const settings: Record<string, unknown> = {}
-  for (const r of settingsRes.rows) settings[r.key] = r.value_json
+  const { data, cacheStatus } = await cacheAside("website:config", CACHE_TTLS.website, async () => {
+    await publishDueScheduledHero()
+    const pool = getPool()
+    const [heroRes, settingsRes, sectionsRes] = await Promise.all([
+      pool.query(`SELECT * FROM "storefront_content_versions" WHERE "status" = 'published' ORDER BY "published_at" DESC NULLS LAST LIMIT 1`),
+      pool.query(`SELECT "key","value_json" FROM "website_settings"`),
+      pool.query(`SELECT * FROM "homepage_sections" WHERE "enabled" = true AND ("scheduled_at" IS NULL OR "scheduled_at" <= now()) ORDER BY "sort_order" ASC`),
+    ])
+    const settings: Record<string, unknown> = {}
+    for (const r of settingsRes.rows) settings[r.key] = r.value_json
+    return { version: cmsCacheVersion, hero: heroRes.rows[0] ?? null, settings, sections: sectionsRes.rows }
+  })
+  res.setHeader("X-Cache", cacheStatus)
   res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30")
-  res.json({ version: cmsCacheVersion, hero: heroRes.rows[0] ?? null, settings, sections: sectionsRes.rows })
+  res.json(data)
 })
 
 publicCmsRouter.get("/public/announcements", async (req, res) => {
-  const pos = typeof req.query.position === "string" ? req.query.position.trim() : ""
-  const cat = typeof req.query.category === "string" ? req.query.category.trim() : ""
-  const params: unknown[] = []
-  const conds = [
-    `a."status" = 'published'`,
-    `(a."starts_at" IS NULL OR a."starts_at" <= now())`,
-    `(a."expires_at" IS NULL OR a."expires_at" > now())`,
-    // Automatically hide promotional announcements whose linked coupon is inactive, expired, private, or exhausted!
-    `(a."coupon_code" IS NULL OR a."coupon_code" = '' OR EXISTS (
-        SELECT 1 FROM "coupons" c
-        WHERE upper(c."code") = upper(a."coupon_code")
-          AND c."active" = true
-          AND c."is_public" = true
-          AND (c."valid_until" IS NULL OR c."valid_until" > now())
-          AND (c."global_limit" IS NULL OR c."used_count" < c."global_limit")
-      ))`,
-  ]
-  if (pos) {
-    params.push(pos)
-    conds.push(`$${params.length} = ANY(a."display_positions")`)
-  }
-  if (cat) {
-    params.push(cat)
-    conds.push(`a."category" = $${params.length}`)
-  }
-  const { rows } = await getPool().query(
-    `SELECT a."id", a."slug", a."title", a."summary", a."body", a."category", a."announcement_type",
-            a."cover_image", a."icon", a."accent_color", a."priority", a."display_positions",
-            a."cta_label", a."cta_href", a."dismissible", a."pinned", a."starts_at", a."expires_at",
-            a."coupon_code", a."product_id", a."show_countdown", a."published_at",
-            CASE WHEN c."is_public" = true THEN json_build_object(
-              'code', c."code",
-              'discountType', c."discount_type",
-              'discountValue', c."discount_value",
-              'maxDiscountPaise', c."max_discount_paise",
-              'minOrderPaise', c."min_order_paise",
-              'validUntil', c."valid_until",
-              'allowedProductKinds', c."allowed_product_kinds",
-              'allowedCycles', c."allowed_cycles"
-            ) ELSE NULL END AS coupon
-     FROM "announcements" a
-     LEFT JOIN "coupons" c ON upper(c."code") = upper(a."coupon_code") AND c."is_public" = true AND c."active" = true
-     WHERE ${conds.join(" AND ")}
-     ORDER BY a."pinned" DESC, a."priority" DESC, a."published_at" DESC NULLS LAST
-     LIMIT 50`,
-    params
-  )
+  const pos = typeof req.query.position === "string" ? req.query.position.trim().slice(0, 48) : ""
+  const cat = typeof req.query.category === "string" ? req.query.category.trim().slice(0, 48) : ""
+  const cacheKey = `website:announcements:${pos || "all"}:${cat || "all"}`
+  const { data, cacheStatus } = await cacheAside(cacheKey, CACHE_TTLS.publicStats, async () => {
+    const params: unknown[] = []
+    const conds = [
+      `a."status" = 'published'`,
+      `(a."starts_at" IS NULL OR a."starts_at" <= now())`,
+      `(a."expires_at" IS NULL OR a."expires_at" > now())`,
+      `(a."coupon_code" IS NULL OR a."coupon_code" = '' OR EXISTS (
+          SELECT 1 FROM "coupons" c
+          WHERE upper(c."code") = upper(a."coupon_code")
+            AND c."active" = true
+            AND c."is_public" = true
+            AND (c."valid_until" IS NULL OR c."valid_until" > now())
+            AND (c."global_limit" IS NULL OR c."used_count" < c."global_limit")
+        ))`,
+    ]
+    if (pos) {
+      params.push(pos)
+      conds.push(`$${params.length} = ANY(a."display_positions")`)
+    }
+    if (cat) {
+      params.push(cat)
+      conds.push(`a."category" = $${params.length}`)
+    }
+    const { rows } = await getPool().query(
+      `SELECT a."id", a."slug", a."title", a."summary", a."body", a."category", a."announcement_type",
+              a."cover_image", a."icon", a."accent_color", a."priority", a."display_positions",
+              a."cta_label", a."cta_href", a."dismissible", a."pinned", a."starts_at", a."expires_at",
+              a."coupon_code", a."product_id", a."show_countdown", a."published_at",
+              CASE WHEN c."is_public" = true THEN json_build_object(
+                'code', c."code",
+                'discountType', c."discount_type",
+                'discountValue', c."discount_value",
+                'maxDiscountPaise', c."max_discount_paise",
+                'minOrderPaise', c."min_order_paise",
+                'validUntil', c."valid_until",
+                'allowedProductKinds', c."allowed_product_kinds",
+                'allowedCycles', c."allowed_cycles"
+              ) ELSE NULL END AS coupon
+       FROM "announcements" a
+       LEFT JOIN "coupons" c ON upper(c."code") = upper(a."coupon_code") AND c."is_public" = true AND c."active" = true
+       WHERE ${conds.join(" AND ")}
+       ORDER BY a."pinned" DESC, a."priority" DESC, a."published_at" DESC NULLS LAST
+       LIMIT 50`,
+      params
+    )
+    return { items: rows }
+  })
+  res.setHeader("X-Cache", cacheStatus)
   res.setHeader("Cache-Control", "public, max-age=15")
-  res.json({ items: rows })
+  res.json(data)
 })
 
 publicCmsRouter.get("/public/announcements/:slug", async (req, res) => {
@@ -161,40 +177,60 @@ publicCmsRouter.get("/public/offers", async (_req, res) => {
 })
 
 publicCmsRouter.get("/catalog/categories", async (_req, res) => {
-  const { rows } = await getPool().query(
-    `SELECT * FROM "catalog_categories" WHERE "enabled" = true AND "visible" = true ORDER BY "sort_order" ASC`
-  )
-  res.json({ items: rows })
+  const { data, cacheStatus } = await cacheAside("catalog:categories", CACHE_TTLS.categories, async () => {
+    const { rows } = await getPool().query(
+      `SELECT * FROM "catalog_categories" WHERE "enabled" = true AND "visible" = true ORDER BY "sort_order" ASC`
+    )
+    return { items: rows }
+  })
+  res.setHeader("X-Cache", cacheStatus)
+  res.setHeader("Cache-Control", "public, max-age=60")
+  res.json(data)
 })
 
 publicCmsRouter.get("/catalog/products", async (req, res) => {
-  const cat = typeof req.query.category === "string" ? req.query.category.trim() : ""
-  const params: unknown[] = []
-  let where = `WHERE "status" = 'published' AND "visibility" = 'public'`
-  if (cat) {
-    params.push(cat)
-    where += ` AND ("product_kind" = $1 OR "category_id" = $1)`
-  }
-  const { rows } = await getPool().query(
-    `SELECT * FROM "catalog_plans" ${where} ORDER BY "display_order" ASC, "monthly_paise" ASC NULLS LAST`,
-    params
-  )
-  res.json({ items: rows })
+  const cat = typeof req.query.category === "string" ? req.query.category.trim().slice(0, 64) : ""
+  const cacheKey = `catalog:products:${cat || "all"}`
+  const { data, cacheStatus } = await cacheAside(cacheKey, CACHE_TTLS.pricing, async () => {
+    const params: unknown[] = []
+    let where = `WHERE "status" = 'published' AND "visibility" = 'public'`
+    if (cat) {
+      params.push(cat)
+      where += ` AND ("product_kind" = $1 OR "category_id" = $1)`
+    }
+    const { rows } = await getPool().query(
+      `SELECT * FROM "catalog_plans" ${where} ORDER BY "display_order" ASC, "monthly_paise" ASC NULLS LAST`,
+      params
+    )
+    return { items: rows }
+  })
+  res.setHeader("X-Cache", cacheStatus)
+  res.setHeader("Cache-Control", "public, max-age=60")
+  res.json(data)
 })
 
 publicCmsRouter.get("/catalog/plans", async (_req, res) => {
-  const { rows } = await getPool().query(
-    `SELECT * FROM "catalog_plans" WHERE "status" = 'published' AND "visibility" = 'public' ORDER BY "product_kind", "display_order", "ram_gb" NULLS LAST`
-  )
-  res.json({ items: rows })
+  const { data, cacheStatus } = await cacheAside("catalog:plans", CACHE_TTLS.plans, async () => {
+    const { rows } = await getPool().query(
+      `SELECT * FROM "catalog_plans" WHERE "status" = 'published' AND "visibility" = 'public' ORDER BY "product_kind", "display_order", "ram_gb" NULLS LAST`
+    )
+    return { items: rows }
+  })
+  res.setHeader("X-Cache", cacheStatus)
+  res.setHeader("Cache-Control", "public, max-age=60")
+  res.json(data)
 })
 
 publicCmsRouter.get("/catalog/availability", async (_req, res) => {
-  const [rules, nodes] = await Promise.all([
-    getPool().query(`SELECT "scope_type","scope_key","location","enabled","reason" FROM "sales_availability"`),
-    getPool().query(`SELECT "id","name","location_id","maintenance_mode","free_allocations","free_memory_mb","free_disk_mb" FROM "pterodactyl_nodes_cache"`),
-  ])
-  res.json({ rules: rules.rows, nodes: nodes.rows })
+  const { data, cacheStatus } = await cacheAside("node:catalog_availability", CACHE_TTLS.nodeSummary, async () => {
+    const [rules, nodes] = await Promise.all([
+      getPool().query(`SELECT "scope_type","scope_key","location","enabled","reason" FROM "sales_availability"`),
+      getPool().query(`SELECT "id","name","location_id","maintenance_mode","free_allocations","free_memory_mb","free_disk_mb" FROM "pterodactyl_nodes_cache"`),
+    ])
+    return { rules: rules.rows, nodes: nodes.rows }
+  })
+  res.setHeader("X-Cache", cacheStatus)
+  res.json(data)
 })
 
 // ==================================================

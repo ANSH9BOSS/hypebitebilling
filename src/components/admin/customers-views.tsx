@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
+import { useDebouncedValue } from "../../hooks/use-debounced-value"
 import { RouteLink } from "../../router"
 import { DurationSelect, LocationSelect, PlanCascadeSelector } from "./selectors"
 
@@ -58,6 +59,7 @@ export function AdminCustomersManager({
   const [total, setTotal] = React.useState(0)
   const [page, setPage] = React.useState(1)
   const [q, setQ] = React.useState("")
+  const debouncedQ = useDebouncedValue(q, 250)
   const [statusFilter, setStatusFilter] = React.useState(isSuspendedView ? "suspended" : "")
   const [sort, setSort] = React.useState("createdAt")
   const [loading, setLoading] = React.useState(true)
@@ -99,8 +101,8 @@ export function AdminCustomersManager({
 
   const loadList = React.useCallback(async () => {
     setLoading(true)
-    const params = new URLSearchParams({ page: String(page), limit: "25", sort })
-    if (q.trim()) params.set("q", q.trim())
+    const params = new URLSearchParams({ page: String(page), limit: "20", sort })
+    if (debouncedQ.trim()) params.set("q", debouncedQ.trim())
     if (statusFilter) params.set("status", statusFilter)
     const r = await apiJson<{ items: Array<Record<string, unknown>>; kpis: Record<string, number>; total: number }>(`/api/admin/customers?${params}`)
     if (r.ok) {
@@ -109,7 +111,7 @@ export function AdminCustomersManager({
       setTotal(r.data.total ?? 0)
     } else onNotify(String((r.data as { error?: string })?.error ?? "Failed to load customers."), true)
     setLoading(false)
-  }, [page, q, statusFilter, sort, onNotify])
+  }, [page, debouncedQ, statusFilter, sort, onNotify])
 
   const loadDetail = React.useCallback(async (uid: string) => {
     setLoading(true)

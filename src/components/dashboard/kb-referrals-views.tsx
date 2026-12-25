@@ -1,6 +1,8 @@
 import { ArrowLeft, Award, BookOpen, Check, Copy, Gift, Search, ThumbsDown, ThumbsUp, Users } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
+import { useDebouncedValue } from "../../hooks/use-debounced-value"
+import { PaginationBar } from "../ui/pagination-bar"
 import { RouteLink } from "../../router"
 import { DashboardShell, type DashboardShellUser } from "./dashboard-shell"
 
@@ -81,6 +83,10 @@ export function KnowledgeBasePage({ slug }: { slug?: string | null }) {
   const [articles, setArticles] = React.useState<Array<Record<string, unknown>>>([])
   const [activeCat, setActiveCat] = React.useState("")
   const [query, setQuery] = React.useState("")
+  const debouncedQuery = useDebouncedValue(query, 250)
+  const [page, setPage] = React.useState(1)
+  const [limit, setLimit] = React.useState(20)
+  const [total, setTotal] = React.useState(0)
   const [detail, setDetail] = React.useState<{ article: Record<string, unknown>; related: Array<Record<string, unknown>> } | null>(null)
   const [voted, setVoted] = React.useState<"yes" | "no" | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -93,13 +99,20 @@ export function KnowledgeBasePage({ slug }: { slug?: string | null }) {
         .then((r) => { if (r.ok) setDetail(r.data); setLoading(false) })
     } else {
       setDetail(null)
-      const params = new URLSearchParams()
-      if (query.trim()) params.set("q", query.trim())
+      const params = new URLSearchParams({ page: String(page), limit: String(limit) })
+      if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim())
       if (activeCat) params.set("category", activeCat)
-      void apiJson<{ categories: Array<Record<string, unknown>>; articles: Array<Record<string, unknown>> }>(`/api/kb?${params}`)
-        .then((r) => { if (r.ok) { setCategories(r.data.categories ?? []); setArticles(r.data.articles ?? []) } setLoading(false) })
+      void apiJson<{ categories: Array<Record<string, unknown>>; articles: Array<Record<string, unknown>>; total?: number }>(`/api/kb?${params}`)
+        .then((r) => {
+          if (r.ok) {
+            setCategories(r.data.categories ?? [])
+            setArticles(r.data.articles ?? [])
+            setTotal(Number(r.data.total ?? r.data.articles?.length ?? 0))
+          }
+          setLoading(false)
+        })
     }
-  }, [slug, activeCat, query])
+  }, [slug, activeCat, debouncedQuery, page, limit])
 
   const vote = async (helpful: boolean) => {
     if (!slug || voted) return
@@ -161,29 +174,42 @@ export function KnowledgeBasePage({ slug }: { slug?: string | null }) {
             <Search className="pointer-events-none absolute left-3.5 top-3 size-4 text-muted-foreground" />
             <input
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => { setQuery(e.target.value); setPage(1) }}
               placeholder="Search tutorials, errors, DNS, billing…"
               className="h-10 w-full rounded-xl border border-input bg-card pl-10 pr-4 text-sm text-foreground"
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => setActiveCat("")} className={`rounded-full border px-3 py-1 text-xs ${!activeCat ? "border-silver bg-accent text-foreground" : "border-border text-muted-foreground"}`}>All Categories</button>
+            <button type="button" onClick={() => { setActiveCat(""); setPage(1) }} className={`rounded-full border px-3 py-1 text-xs ${!activeCat ? "border-silver bg-accent text-foreground" : "border-border text-muted-foreground"}`}>All Categories</button>
             {categories.map((c) => (
-              <button key={String(c.slug)} type="button" onClick={() => setActiveCat(String(c.slug))} className={`rounded-full border px-3 py-1 text-xs ${activeCat === c.slug ? "border-silver bg-accent text-foreground" : "border-border text-muted-foreground"}`}>
+              <button key={String(c.slug)} type="button" onClick={() => { setActiveCat(String(c.slug)); setPage(1) }} className={`rounded-full border px-3 py-1 text-xs ${activeCat === c.slug ? "border-silver bg-accent text-foreground" : "border-border text-muted-foreground"}`}>
                 {String(c.name)}
               </button>
             ))}
           </div>
           {loading ? <div className="h-48 animate-pulse rounded-2xl border border-border bg-card" /> : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {articles.map((a) => (
-                <RouteLink key={String(a.slug)} to={`/kb/${encodeURIComponent(String(a.slug))}`} className="rounded-2xl border border-border bg-card p-5 transition-colors hover:border-silver/45 space-y-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{String(a.category_slug)}</span>
-                  <h2 className="text-sm font-semibold text-foreground">{String(a.title)}</h2>
-                  <p className="text-xs text-muted-foreground line-clamp-2">{String(a.summary)}</p>
-                </RouteLink>
-              ))}
-            </div>
+            <>
+              {articles.length === 0 ? (
+                <p className="rounded-2xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">No matching articles found.</p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {articles.map((a) => (
+                    <RouteLink key={String(a.slug)} to={`/kb/${encodeURIComponent(String(a.slug))}`} className="rounded-2xl border border-border bg-card p-5 transition-colors hover:border-silver/45 space-y-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{String(a.category_slug)}</span>
+                      <h2 className="text-sm font-semibold text-foreground">{String(a.title)}</h2>
+                      <p className="text-xs text-muted-foreground line-clamp-2">{String(a.summary)}</p>
+                    </RouteLink>
+                  ))}
+                </div>
+              )}
+              <PaginationBar
+                page={page}
+                limit={limit}
+                total={total}
+                onPageChange={setPage}
+                onLimitChange={(next) => { setLimit(next); setPage(1) }}
+              />
+            </>
           )}
         </div>
       )}

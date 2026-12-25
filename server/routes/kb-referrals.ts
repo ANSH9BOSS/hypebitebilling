@@ -3,6 +3,8 @@ import { z } from "zod"
 import { KB_CATEGORIES, KB_STARTER_ARTICLES } from "../db/kb-starter-articles.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { creditWallet } from "../lib/automation.ts"
+import { buildPageMeta, parseStrictPagination } from "../lib/pagination.ts"
+import { CACHE_TTLS, cacheAside, invalidateCachePrefix } from "../lib/redis-cache.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireAuth, requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
 
@@ -39,38 +41,85 @@ export async function ensureKbSeeded(): Promise<void> {
 kbPublicRouter.get("/kb", async (req, res) => {
   await ensureKbSeeded()
   const pool = getPool()
-  const q = String(req.query.q ?? "").trim()
-  const category = String(req.query.category ?? "").trim()
-  const [catRes, artRes] = await Promise.all([
+  const q = String(req.query.q ?? "").trim().slice(0, 120)
+  const category = String(req.query.category ?? "").trim().slice(0, 64)
+  const { page, limit, offset } = parseStrictPagination(req.query as Record<string, unknown>, 20, 100)
+
+  const cacheKey = `kb:list:${category || "all"}:p${page}:l${limit}`
+  if (!q) {
+    const { data, cacheStatus } = await cacheAside(cacheKey, CACHE_TTLS.kb, async () => {
+      const conds = [`"status" = 'published'`]
+      const params: unknown[] = []
+      if (category) {
+        params.push(category)
+        conds.push(`"category_slug" = $${params.length}`)
+      }
+      const where = conds.join(" AND ")
+      const [catRes, artRes, cntRes] = await Promise.all([
+        pool.query(`SELECT * FROM "kb_categories" ORDER BY "sort_order" ASC`),
+        pool.query(
+          `SELECT "id","slug","category_slug","title","summary","views","helpful_yes","helpful_no","updated_at"
+           FROM "kb_articles" WHERE ${where}
+           ORDER BY "views" DESC, "updated_at" DESC, "id" ASC
+           LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, limit, offset]
+        ),
+        pool.query<{ total: string }>(`SELECT COUNT(*)::text AS total FROM "kb_articles" WHERE ${where}`, params),
+      ])
+      const meta = buildPageMeta(Number(cntRes.rows[0]?.total ?? 0), page, limit)
+      return { categories: catRes.rows, articles: artRes.rows, ...meta }
+    })
+    res.setHeader("X-Cache", cacheStatus)
+    res.setHeader("Cache-Control", "public, max-age=60")
+    res.json(data)
+    return
+  }
+
+  const conds = [`"status" = 'published'`]
+  const params: unknown[] = []
+  if (category) {
+    params.push(category)
+    conds.push(`"category_slug" = $${params.length}`)
+  }
+  params.push(`%${q}%`)
+  conds.push(`("title" ILIKE $${params.length} OR "summary" ILIKE $${params.length} OR "category_slug" ILIKE $${params.length})`)
+  const where = conds.join(" AND ")
+
+  const [catRes, artRes, cntRes] = await Promise.all([
     pool.query(`SELECT * FROM "kb_categories" ORDER BY "sort_order" ASC`),
     pool.query(
       `SELECT "id","slug","category_slug","title","summary","views","helpful_yes","helpful_no","updated_at"
-       FROM "kb_articles" WHERE "status" = 'published'
-       ORDER BY "views" DESC, "updated_at" DESC`
+       FROM "kb_articles" WHERE ${where}
+       ORDER BY "views" DESC, "updated_at" DESC, "id" ASC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
     ),
+    pool.query<{ total: string }>(`SELECT COUNT(*)::text AS total FROM "kb_articles" WHERE ${where}`, params),
   ])
-  let items = artRes.rows
-  if (category) items = items.filter((a) => a.category_slug === category)
-  if (q) {
-    const ql = q.toLowerCase()
-    items = items.filter((a) => `${a.title} ${a.summary} ${a.category_slug}`.toLowerCase().includes(ql))
-    await pool.query(`INSERT INTO "kb_search_logs" ("id","query","results_count") VALUES ($1,$2,$3)`, [generateId(), q.slice(0, 120), items.length]).catch(() => undefined)
-  }
-  res.json({ categories: catRes.rows, articles: items })
+  const total = Number(cntRes.rows[0]?.total ?? 0)
+  void pool.query(`INSERT INTO "kb_search_logs" ("id","query","results_count") VALUES ($1,$2,$3)`, [generateId(), q, total]).catch(() => undefined)
+  res.json({ categories: catRes.rows, articles: artRes.rows, ...buildPageMeta(total, page, limit) })
 })
 
 kbPublicRouter.get("/kb/:slug", async (req, res) => {
   await ensureKbSeeded()
   const pool = getPool()
-  const { rows } = await pool.query(`SELECT * FROM "kb_articles" WHERE "slug" = $1 AND "status" = 'published' LIMIT 1`, [req.params.slug])
-  const article = rows[0]
-  if (!article) { res.status(404).json({ error: "Article not found." }); return }
-  await pool.query(`UPDATE "kb_articles" SET "views" = "views" + 1 WHERE "id" = $1`, [article.id]).catch(() => undefined)
-  const related = await pool.query(
-    `SELECT "slug","title","summary" FROM "kb_articles" WHERE "category_slug" = $1 AND "id" <> $2 AND "status" = 'published' LIMIT 4`,
-    [article.category_slug, article.id]
-  )
-  res.json({ article, related: related.rows })
+  const slug = String(req.params.slug ?? "").trim().slice(0, 120)
+  const { data, cacheStatus } = await cacheAside(`kb:article:${slug}`, CACHE_TTLS.kb, async () => {
+    const { rows } = await pool.query(`SELECT * FROM "kb_articles" WHERE "slug" = $1 AND "status" = 'published' LIMIT 1`, [slug])
+    const article = rows[0]
+    if (!article) return null
+    const related = await pool.query(
+      `SELECT "slug","title","summary" FROM "kb_articles" WHERE "category_slug" = $1 AND "id" <> $2 AND "status" = 'published' LIMIT 4`,
+      [article.category_slug, article.id]
+    )
+    return { article, related: related.rows }
+  })
+  if (!data) { res.status(404).json({ error: "Article not found." }); return }
+  void pool.query(`UPDATE "kb_articles" SET "views" = "views" + 1 WHERE "id" = $1`, [data.article.id]).catch(() => undefined)
+  res.setHeader("X-Cache", cacheStatus)
+  res.setHeader("Cache-Control", "public, max-age=120")
+  res.json(data)
 })
 
 kbPublicRouter.post("/kb/:slug/vote", async (req, res) => {
@@ -153,11 +202,13 @@ kbAdminRouter.post("/articles", async (req, res) => {
   )
   await getPool().query(`INSERT INTO "kb_article_versions" ("id","article_id","version","title","content_md","edited_by_user_id") VALUES ($1,$2,$3,$4,$5,$6)`,
     [generateId(), rows[0].id, rows[0].version, d.title, d.contentMd, req.authCtx!.user.id]).catch(() => undefined)
+  void invalidateCachePrefix("kb:")
   res.status(201).json({ article: rows[0] })
 })
 
 kbAdminRouter.delete("/articles/:id", async (req, res) => {
   await getPool().query(`UPDATE "kb_articles" SET "status" = 'archived', "updated_at" = now() WHERE "id" = $1`, [req.params.id])
+  void invalidateCachePrefix("kb:")
   res.json({ ok: true })
 })
 

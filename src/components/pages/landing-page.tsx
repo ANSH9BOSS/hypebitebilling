@@ -495,6 +495,7 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
                         width={960}
                         height={600}
                         loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="aspect-[16/10] w-full object-cover object-center"
                       />
@@ -573,6 +574,7 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
                   width={960}
                   height={540}
                   loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="aspect-[16/9] w-full object-cover object-center"
                 />

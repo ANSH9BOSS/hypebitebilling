@@ -2,6 +2,7 @@ import { Router } from "express"
 import { z } from "zod"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { broadcastPublicEvent } from "../lib/live-bus.ts"
+import { CACHE_TTLS, cacheAside } from "../lib/redis-cache.ts"
 import { syncPterodactylInfrastructure } from "../jobs/provisioning-worker.ts"
 import { generateId, recordAuditLog } from "../lib/security.ts"
 import { requireOnboardingComplete, requireOwner } from "../middleware/auth.ts"
@@ -97,11 +98,19 @@ async function buildPublicLocations(query: Record<string, unknown>) {
 }
 
 publicLocationsRouter.get("/public/locations", async (req, res) => {
-  res.json({ items: await buildPublicLocations(req.query as Record<string, unknown>) })
+  const q = req.query as Record<string, unknown>
+  const key = `node:locations:${String(q.productKind ?? "").slice(0, 32)}:${String(q.tier ?? "").slice(0, 24)}:${String(q.planId ?? "").slice(0, 48)}:${Math.max(0, Math.round(Number(q.ramGb ?? 0)))}`
+  const { data, cacheStatus } = await cacheAside(key, CACHE_TTLS.nodeSummary, () => buildPublicLocations(q))
+  res.setHeader("X-Cache", cacheStatus)
+  res.json({ items: data })
 })
 
 publicLocationsRouter.get("/checkout/locations", async (req, res) => {
-  res.json({ items: await buildPublicLocations(req.query as Record<string, unknown>) })
+  const q = req.query as Record<string, unknown>
+  const key = `node:locations:${String(q.productKind ?? "").slice(0, 32)}:${String(q.tier ?? "").slice(0, 24)}:${String(q.planId ?? "").slice(0, 48)}:${Math.max(0, Math.round(Number(q.ramGb ?? 0)))}`
+  const { data, cacheStatus } = await cacheAside(key, CACHE_TTLS.nodeSummary, () => buildPublicLocations(q))
+  res.setHeader("X-Cache", cacheStatus)
+  res.json({ items: data })
 })
 
 export async function checkLocationAvailabilityForOrder(

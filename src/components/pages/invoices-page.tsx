@@ -1,12 +1,14 @@
-import { ArrowLeft, ArrowRight, CheckCircle2, CreditCard, FileText, Loader2, Mail, Printer, Wallet } from "lucide-react"
+import { ArrowLeft, ArrowRight, CheckCircle2, CreditCard, FileText, Loader2, Mail, Printer, Search, Wallet } from "lucide-react"
 import * as React from "react"
 import { storefrontApi, type AuthUser, type InvoiceRecord } from "../../api"
 import { formatINR } from "../../catalog/pricing"
+import { useDebouncedValue } from "../../hooks/use-debounced-value"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
 import { DiscordIcon } from "../brand"
 import { DashboardShell } from "../dashboard/dashboard-shell"
 import { CopyButton } from "../ui/motion-primitives"
+import { PaginationBar } from "../ui/pagination-bar"
 
 interface InvoicesPageProps {
   pathname?: string
@@ -65,6 +67,13 @@ export function InvoicesPage({
   const [walletBusy, setWalletBusy] = React.useState(false)
   const [confirmWallet, setConfirmWallet] = React.useState(false)
   const [payBanner, setPayBanner] = React.useState<{ tone: "success" | "warning" | "error" | "info"; text: string } | null>(null)
+  const [invSearch, setInvSearch] = React.useState("")
+  const debouncedInvSearch = useDebouncedValue(invSearch, 250)
+  const [invPage, setInvPage] = React.useState(1)
+  const [invLimit, setInvLimit] = React.useState(20)
+  const [pagedRows, setPagedRows] = React.useState<InvoiceRecord[] | null>(null)
+  const [pagedTotal, setPagedTotal] = React.useState(0)
+  const [listLoading, setListLoading] = React.useState(false)
 
   const isPaymentReturn = Boolean(queryParams?.get("payment_return"))
 
@@ -524,6 +533,40 @@ export function InvoicesPage({
     return inv.status === activeStatus
   })
 
+  const serverStatus =
+    activeStatus === "unpaid" ? "awaiting_payment" : activeStatus === "overdue" ? "all" : activeStatus
+
+  React.useEffect(() => {
+    if (selectedInvoiceId) return
+    let active = true
+    setListLoading(true)
+    const params = new URLSearchParams({
+      paginated: "1",
+      page: String(invPage),
+      limit: String(invLimit),
+    })
+    if (serverStatus && serverStatus !== "all") params.set("status", serverStatus)
+    if (debouncedInvSearch.trim()) params.set("q", debouncedInvSearch.trim())
+    void apiJson<{ items: InvoiceRecord[]; total: number }>(`/api/storefront/invoices?${params}`)
+      .then((res) => {
+        if (!active) return
+        if (res.ok && Array.isArray(res.data?.items)) {
+          setPagedRows(res.data.items)
+          setPagedTotal(Number(res.data.total ?? res.data.items.length))
+        }
+        setListLoading(false)
+      })
+      .catch(() => {
+        if (active) setListLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [selectedInvoiceId, invPage, invLimit, serverStatus, debouncedInvSearch])
+
+  const displayInvoices = pagedRows ?? filteredInvoices
+  const displayTotal = pagedRows ? pagedTotal : filteredInvoices.length
+
   // Invoice list (`/invoices`)
   return (
     <DashboardShell
@@ -533,29 +576,43 @@ export function InvoicesPage({
       subtitle="Issued INR invoices, billing snapshots, and payment status."
       onSignOut={onSignOut}
     >
-      <div className="mb-5 flex flex-wrap gap-2">
-        {[
-          { key: "all", label: "All" },
-          { key: "unpaid", label: "Unpaid" },
-          { key: "overdue", label: "Overdue" },
-          { key: "paid", label: "Paid" },
-          { key: "cancelled", label: "Cancelled" },
-        ].map((f) => (
-          <RouteLink
-            key={f.key}
-            to={f.key === "all" ? "/invoices" : `/invoices?status=${f.key}`}
-            className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium transition-colors ${
-              activeStatus === f.key
-                ? "border-silver/50 bg-accent text-foreground"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {f.label}
-          </RouteLink>
-        ))}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {[
+            { key: "all", label: "All" },
+            { key: "unpaid", label: "Unpaid" },
+            { key: "overdue", label: "Overdue" },
+            { key: "paid", label: "Paid" },
+            { key: "cancelled", label: "Cancelled" },
+          ].map((f) => (
+            <RouteLink
+              key={f.key}
+              to={f.key === "all" ? "/invoices" : `/invoices?status=${f.key}`}
+              className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium transition-colors ${
+                activeStatus === f.key
+                  ? "border-silver/50 bg-accent text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {f.label}
+            </RouteLink>
+          ))}
+        </div>
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" aria-hidden="true" />
+          <input
+            type="search"
+            value={invSearch}
+            onChange={(e) => { setInvSearch(e.target.value); setInvPage(1) }}
+            placeholder="Search invoice # or plan…"
+            className="h-8 w-full rounded-lg border border-border bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
+        </div>
       </div>
 
-      {filteredInvoices.length === 0 ? (
+      {listLoading && !pagedRows ? (
+        <div className="h-48 animate-pulse rounded-2xl border border-border bg-card" />
+      ) : displayInvoices.length === 0 ? (
         <div className="rounded-2xl border border-border bg-card p-10 text-center">
           <FileText className="mx-auto size-8 text-silver/60" aria-hidden="true" />
           <h2 className="mt-4 text-lg font-semibold text-foreground">
@@ -586,7 +643,7 @@ export function InvoicesPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-border/70">
-              {filteredInvoices.map((inv) => (
+              {displayInvoices.map((inv) => (
                 <tr key={inv.id} className="hover:bg-accent/30">
                   <td className="px-5 py-4 font-mono text-xs font-semibold text-foreground tabular-nums">
                     <div>{inv.invoiceNumber}</div>
@@ -622,6 +679,17 @@ export function InvoicesPage({
               ))}
             </tbody>
           </table>
+          <div className="border-t border-border p-3">
+            <PaginationBar
+              page={invPage}
+              limit={invLimit}
+              total={displayTotal}
+              disabled={listLoading}
+              onPageChange={setInvPage}
+              onLimitChange={(next) => { setInvLimit(next); setInvPage(1) }}
+              className="border-0 bg-transparent p-0"
+            />
+          </div>
         </div>
       )}
     </DashboardShell>
