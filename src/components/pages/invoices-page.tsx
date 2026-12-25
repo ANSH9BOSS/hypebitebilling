@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, CheckCircle2, CreditCard, FileText, Loader2, Mail, Printer } from "lucide-react"
+import { ArrowLeft, ArrowRight, CheckCircle2, CreditCard, FileText, Loader2, Mail, Printer, Wallet } from "lucide-react"
 import * as React from "react"
 import { storefrontApi, type AuthUser, type InvoiceRecord } from "../../api"
 import { formatINR } from "../../catalog/pricing"
@@ -60,7 +60,10 @@ export function InvoicesPage({
   const [fetchedInvoice, setFetchedInvoice] = React.useState<InvoiceRecord | null>(null)
   const [fetchingDetail, setFetchingDetail] = React.useState(false)
   const [payConfig, setPayConfig] = React.useState<{ enabled: boolean; mode: "sandbox" | "production" } | null>(null)
+  const [walletInfo, setWalletInfo] = React.useState<{ balancePaise: number; frozen: boolean } | null>(null)
   const [payBusy, setPayBusy] = React.useState(false)
+  const [walletBusy, setWalletBusy] = React.useState(false)
+  const [confirmWallet, setConfirmWallet] = React.useState(false)
   const [payBanner, setPayBanner] = React.useState<{ tone: "success" | "warning" | "error" | "info"; text: string } | null>(null)
 
   const isPaymentReturn = Boolean(queryParams?.get("payment_return"))
@@ -68,9 +71,17 @@ export function InvoicesPage({
   React.useEffect(() => {
     if (!selectedInvoiceId) return
     let active = true
+    setConfirmWallet(false)
     void (async () => {
-      const cfg = await apiJson<{ enabled: boolean; mode: "sandbox" | "production" }>("/api/payments/config")
-      if (active && cfg.ok) setPayConfig({ enabled: cfg.data.enabled, mode: cfg.data.mode })
+      const [cfg, wal] = await Promise.all([
+        apiJson<{ enabled: boolean; mode: "sandbox" | "production" }>("/api/payments/config"),
+        apiJson<{ balancePaise: number; frozen?: boolean }>("/api/wallet"),
+      ])
+      if (!active) return
+      if (cfg.ok) setPayConfig({ enabled: cfg.data.enabled, mode: cfg.data.mode })
+      if (wal.ok && typeof wal.data.balancePaise === "number") {
+        setWalletInfo({ balancePaise: wal.data.balancePaise, frozen: Boolean(wal.data.frozen) })
+      }
     })()
     return () => {
       active = false
@@ -140,6 +151,40 @@ export function InvoicesPage({
       setPayBanner({ tone: "error", text: (err as Error).message || "Could not open Cashfree checkout." })
     } finally {
       setPayBusy(false)
+    }
+  }
+
+  const handlePayWithWallet = async (targetInvoiceId: string) => {
+    setWalletBusy(true)
+    setPayBanner(null)
+    try {
+      const res = await apiJson<{
+        ok?: boolean
+        balanceAfterPaise?: number
+        error?: string
+      }>(`/api/invoices/${encodeURIComponent(targetInvoiceId)}/payments/wallet`, {
+        method: "POST",
+      })
+      if (!res.ok) {
+        setPayBanner({ tone: "error", text: res.data?.error ?? "Could not complete wallet payment." })
+        setConfirmWallet(false)
+        return
+      }
+      if (typeof res.data.balanceAfterPaise === "number") {
+        setWalletInfo((prev) => ({ balancePaise: res.data.balanceAfterPaise!, frozen: prev?.frozen ?? false }))
+      }
+      const latest = await storefrontApi.getInvoice(targetInvoiceId)
+      if (latest) setFetchedInvoice(latest)
+      setConfirmWallet(false)
+      setPayBanner({
+        tone: "success",
+        text: `Paid using your HypeBite Wallet. Remaining balance: ${formatINR(res.data.balanceAfterPaise ?? 0)}.`,
+      })
+    } catch (err) {
+      setPayBanner({ tone: "error", text: (err as Error).message || "Wallet payment failed." })
+      setConfirmWallet(false)
+    } finally {
+      setWalletBusy(false)
     }
   }
 
@@ -250,21 +295,85 @@ export function InvoicesPage({
               <div className="mt-0.5 font-[family-name:var(--font-display)] text-3xl font-semibold text-foreground tabular-nums">
                 {formatINR(invoice.amountDuePaise)}
               </div>
-              {invoice.status === "awaiting_payment" && invoice.amountDuePaise > 0 && payConfig?.enabled && (
-                <div className="mt-3 flex flex-col items-start gap-1.5 sm:items-end print:hidden">
-                  <button
-                    type="button"
-                    disabled={payBusy}
-                    onClick={() => void handlePayWithCashfree(invoice.id)}
-                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-                  >
-                    {payBusy ? <Loader2 className="size-4 animate-spin" /> : <CreditCard className="size-4" />}
-                    <span>Pay {formatINR(invoice.amountDuePaise)}</span>
-                  </button>
-                  {payConfig.mode === "sandbox" && (
-                    <span className="text-[11px] text-warning">Cashfree Sandbox mode</span>
-                  )}
-                </div>
+              {invoice.status === "awaiting_payment" && invoice.amountDuePaise > 0 && (
+                (() => {
+                  const isWalletDeposit = invoice.invoiceKind === "wallet_deposit" || String(invoice.location) === "Wallet"
+                  const walletBalance = walletInfo?.balancePaise ?? 0
+                  const walletFrozen = Boolean(walletInfo?.frozen)
+                  const canAffordWallet = !walletFrozen && walletInfo !== null && walletBalance >= invoice.amountDuePaise
+                  const shortfall = Math.max(0, invoice.amountDuePaise - walletBalance)
+                  return (
+                    <div className="mt-3 flex flex-col items-start gap-2 sm:items-end print:hidden">
+                      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                        {payConfig?.enabled && (
+                          <button
+                            type="button"
+                            disabled={payBusy || walletBusy}
+                            onClick={() => void handlePayWithCashfree(invoice.id)}
+                            className="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                          >
+                            {payBusy ? <Loader2 className="size-4 animate-spin" /> : <CreditCard className="size-4" />}
+                            <span>Pay {formatINR(invoice.amountDuePaise)}</span>
+                          </button>
+                        )}
+                        {!isWalletDeposit && (
+                          confirmWallet ? (
+                            <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-silver/45 bg-background p-1">
+                              <button
+                                type="button"
+                                disabled={walletBusy || payBusy}
+                                onClick={() => void handlePayWithWallet(invoice.id)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                              >
+                                {walletBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Wallet className="size-3.5" />}
+                                <span>Confirm {formatINR(invoice.amountDuePaise)}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={walletBusy}
+                                onClick={() => setConfirmWallet(false)}
+                                className="inline-flex h-8 items-center rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!canAffordWallet || payBusy || walletBusy}
+                              onClick={() => setConfirmWallet(true)}
+                              className="inline-flex h-10 items-center gap-2 rounded-xl border border-silver/40 bg-background px-4 text-sm font-medium text-foreground transition-colors hover:border-silver hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Wallet className="size-4" aria-hidden="true" />
+                              <span>Pay with Wallet</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:justify-end">
+                        {payConfig?.enabled && payConfig.mode === "sandbox" && (
+                          <span className="text-warning">Cashfree Sandbox mode</span>
+                        )}
+                        {!isWalletDeposit && walletInfo !== null && (
+                          walletFrozen ? (
+                            <span className="text-destructive">Wallet is frozen</span>
+                          ) : canAffordWallet ? (
+                            <span className="text-muted-foreground tabular-nums">
+                              Wallet balance: <strong className="text-foreground">{formatINR(walletBalance)}</strong>
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground tabular-nums">
+                              Wallet balance: {formatINR(walletBalance)} (need {formatINR(shortfall)} more ·{" "}
+                              <RouteLink to="/dashboard/wallet" className="text-silver underline underline-offset-2 hover:text-foreground">
+                                Add funds
+                              </RouteLink>)
+                            </span>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  )
+                })()
               )}
               {invoice.status === "paid" && (
                 <div className="mt-3 flex flex-col items-start gap-1.5 sm:items-end print:hidden">

@@ -173,6 +173,7 @@ export interface InvoiceRecord {
   id: string
   invoiceNumber: string
   idempotencyKey: string
+  invoiceKind?: string
   status: InvoiceStatus
   statusLabel: string
   currency: "INR"

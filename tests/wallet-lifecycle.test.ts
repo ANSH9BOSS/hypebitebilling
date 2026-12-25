@@ -1,3 +1,4 @@
+import fs from "node:fs"
 import { describe, expect, it, vi } from "vitest"
 import { creditWallet, debitWalletForInvoice, DEFAULT_AUTOMATION_SETTINGS } from "../server/lib/automation.ts"
 
@@ -54,5 +55,14 @@ describe("Wallet & lifecycle safety invariants", () => {
       duplicate: true,
     })
     expect(client.query).toHaveBeenCalledTimes(1)
+  })
+
+  it("wires POST /api/invoices/:invoiceId/payments/wallet with row locking and deposit protection", () => {
+    const src = fs.readFileSync("server/routes/payments.ts", "utf8")
+    expect(src).toContain('"/invoices/:invoiceId/payments/wallet"')
+    expect(src).toContain("WALLET_DEPOSIT_UNSUPPORTED")
+    expect(src).toContain("debitWalletForInvoice(client,")
+    expect(src).toContain("finalizePaidInvoiceTx(client, inv,")
+    expect(src).toContain("FOR UPDATE")
   })
 })

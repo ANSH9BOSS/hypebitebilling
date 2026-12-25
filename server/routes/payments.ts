@@ -1,10 +1,11 @@
 import crypto from "node:crypto"
 import { Router, type Request, type Response } from "express"
+import type pg from "pg"
 import { z } from "zod"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { addBillingCycle } from "../jobs/renewal-scheduler.ts"
-import { creditWallet } from "../lib/automation.ts"
+import { creditWallet, debitWalletForInvoice } from "../lib/automation.ts"
 import { applyPaidModificationTx } from "../lib/server-modifications.ts"
 import { canAutoReactivateOnPayment } from "../lib/pterodactyl-client.ts"
 import {
@@ -38,7 +39,204 @@ interface InvoiceRow {
   location: string
   customer_email: string
   customer_name: string
+  invoice_kind?: string
   due_at: Date
+}
+
+async function finalizePaidInvoiceTx(
+  client: pg.PoolClient,
+  inv: InvoiceRow,
+  opts: { paymentMethod: string; environment: "sandbox" | "production" }
+): Promise<void> {
+  await client.query(
+    `INSERT INTO "in_app_notifications" ("id","user_id","category","title","body","href")
+     VALUES ($1,$2,'billing',$3,$4,$5)
+     ON CONFLICT DO NOTHING`,
+    [
+      `ian_paid_${inv.id}`,
+      inv.user_id,
+      `Payment received — ${inv.invoice_number}`,
+      `Your invoice ${inv.invoice_number} is now paid (${opts.paymentMethod}). Check Services for server status.`,
+      `/invoices/${encodeURIComponent(inv.id)}`,
+    ]
+  )
+
+  const { rows: dpRows } = await client.query<{ discord_user_id: string }>(
+    `SELECT "discord_user_id" FROM "discord_profiles" WHERE "user_id" = $1 LIMIT 1`,
+    [inv.user_id]
+  )
+  const { rows: uRows } = await client.query<{ emailVerified: boolean }>(
+    `SELECT "emailVerified" FROM "user" WHERE "id" = $1 LIMIT 1`,
+    [inv.user_id]
+  )
+
+  const receiptPayload = {
+    invoiceId: inv.id,
+    invoiceNumber: inv.invoice_number,
+    amountPaise: inv.amount_due_paise,
+    amountInr: inv.amount_due_paise / 100,
+    serviceName: inv.plan_name,
+    planName: inv.plan_name,
+    location: inv.location,
+    paymentMethod: opts.paymentMethod,
+    paidAt: new Date().toISOString(),
+    invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(inv.id)}`,
+    customerName: inv.customer_name,
+  }
+
+  await enqueueNotification(
+    {
+      idempotencyKey: `billing:invoice_paid:email:${inv.id}`,
+      domain: "billing",
+      eventType: "billing.invoice_paid",
+      channel: "email",
+      recipientUserId: inv.user_id,
+      recipientAddress: inv.customer_email,
+      payload: receiptPayload,
+    },
+    client
+  )
+
+  if (dpRows[0]?.discord_user_id) {
+    await enqueueNotification(
+      {
+        idempotencyKey: `billing:invoice_paid:discord:${inv.id}`,
+        domain: "billing",
+        eventType: "billing.invoice_paid",
+        channel: "discord_dm",
+        recipientUserId: inv.user_id,
+        recipientAddress: dpRows[0].discord_user_id,
+        fallbackEmail: uRows[0]?.emailVerified ? inv.customer_email : null,
+        payload: receiptPayload,
+      },
+      client
+    )
+  }
+
+  // Consume any reserved coupon tied to this invoice atomically
+  await client.query(
+    `UPDATE "coupon_redemptions" SET "status" = 'consumed' WHERE "invoice_id" = $1 AND "status" = 'reserved'`,
+    [inv.id]
+  )
+
+  // Dispatch post-payment fulfillment based on invoice kind
+  const { rows: invMeta } = await client.query<{
+    invoice_kind: string
+    service_id: string | null
+    selection_json: { hours?: number } | null
+  }>(`SELECT "invoice_kind", "service_id", "selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`, [inv.id])
+  if (invMeta[0]?.invoice_kind === "wallet_deposit" && opts.paymentMethod !== "HypeBite Wallet") {
+    // Atomic idempotent wallet deposit — NEVER triggers provisioning, duplicate webhooks cannot double-credit
+    await creditWallet(client, {
+      userId: inv.user_id,
+      amountPaise: inv.amount_due_paise,
+      kind: "deposit",
+      referenceId: inv.id,
+      description: `Wallet deposit via Cashfree (${inv.invoice_number})`,
+    })
+  } else if (
+    (invMeta[0]?.invoice_kind === "upgrade" || invMeta[0]?.invoice_kind === "addon" || invMeta[0]?.invoice_kind === "cycle_change") &&
+    (invMeta[0].selection_json as { planChangeId?: string } | null)?.planChangeId
+  ) {
+    const pcId = String((invMeta[0].selection_json as { planChangeId?: string }).planChangeId)
+    await applyPaidModificationTx(client, pcId, inv.id)
+  } else if (invMeta[0]?.invoice_kind === "hourly_extension" && invMeta[0].service_id) {
+    const extHours = Math.max(1, Math.min(24, Number(invMeta[0].selection_json?.hours ?? 1)))
+    const { rows: hRows } = await client.query<{
+      id: string
+      expires_at: Date | null
+      status: string
+      suspension_reason_type: string | null
+      pterodactyl_server_id: number | null
+      plan_id: string
+      location: string
+    }>(`SELECT "id","expires_at","status","suspension_reason_type","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
+      invMeta[0].service_id,
+    ])
+    const hs = hRows[0]
+    if (hs && canAutoReactivateOnPayment(hs.suspension_reason_type)) {
+      const base = hs.expires_at && new Date(hs.expires_at) > new Date() ? new Date(hs.expires_at) : new Date()
+      const nextExp = new Date(base.getTime() + extHours * 3600 * 1000)
+      await client.query(
+        `UPDATE "services"
+         SET "expires_at" = $2,
+             "billing_status" = 'paid',
+             "status" = 'active',
+             "lifecycle_state" = 'active',
+             "data_retention_state" = 'active',
+             "retention_ends_at" = NULL,
+             "suspension_reason_type" = 'none',
+             "hourly_reminder_sent_keys" = '{}'::text[],
+             "updated_at" = now()
+         WHERE "id" = $1`,
+        [hs.id, nextExp]
+      )
+      await client.query(
+        `INSERT INTO "service_activity_logs" ("id","service_id","user_id","action","summary")
+         VALUES ($1,$2,$3,'hourly_extended',$4)`,
+        [generateId(), hs.id, inv.user_id, `Extended Hourly Lab session by +${extHours}h after verified payment.`]
+      )
+      if (hs.status === "suspended" && hs.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
+        await client.query(
+          `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
+           VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')
+           ON CONFLICT ("external_id") DO NOTHING`,
+          [generateId(), inv.id, hs.id, inv.user_id, `hourly-unsusp-${inv.id}`, hs.plan_id, hs.location, hs.pterodactyl_server_id]
+        )
+      }
+    }
+  } else if (invMeta[0]?.invoice_kind === "renewal" && invMeta[0].service_id) {
+    const { rows: svcRows } = await client.query<{
+      id: string
+      billing_cycle: string | null
+      renewal_at: Date | null
+      status: string
+      suspension_reason_type: string | null
+      pterodactyl_server_id: number | null
+      plan_id: string
+      location: string
+    }>(`SELECT "id","billing_cycle","renewal_at","status","suspension_reason_type","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
+      invMeta[0].service_id,
+    ])
+    const svc = svcRows[0]
+    if (svc) {
+      const baseDate = svc.renewal_at && new Date(svc.renewal_at) > new Date() ? new Date(svc.renewal_at) : new Date()
+      const nextRenewal = addBillingCycle(baseDate, svc.billing_cycle)
+      const allowReactivate = canAutoReactivateOnPayment(svc.suspension_reason_type)
+      await client.query(
+        `UPDATE "services"
+         SET "renewal_at" = $2,
+             "grace_until" = NULL,
+             "billing_status" = 'paid',
+             "status" = CASE WHEN $3 THEN 'active' ELSE "status" END,
+             "lifecycle_state" = CASE WHEN $3 THEN 'active' ELSE "lifecycle_state" END,
+             "data_retention_state" = CASE WHEN $3 THEN 'active' ELSE "data_retention_state" END,
+             "retention_ends_at" = CASE WHEN $3 THEN NULL ELSE "retention_ends_at" END,
+             "renewal_retry_count" = 0,
+             "suspension_reason_type" = CASE WHEN $3 THEN 'none' ELSE "suspension_reason_type" END,
+             "renewal_reminder_sent_keys" = '{}'::text[],
+             "updated_at" = now()
+         WHERE "id" = $1`,
+        [svc.id, nextRenewal, allowReactivate]
+      )
+      if (allowReactivate && svc.status === "suspended" && svc.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
+        await client.query(
+          `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
+           VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')
+           ON CONFLICT ("external_id") DO NOTHING`,
+          [generateId(), inv.id, svc.id, inv.user_id, `unsuspend-${inv.id}`, svc.plan_id, svc.location, svc.pterodactyl_server_id]
+        )
+      }
+    }
+  } else if (opts.environment === "production" && config.PROVISIONING_ENABLED) {
+    // STRICT ISOLATION: ONLY verified PRODUCTION payments can create provisioning jobs!
+    await client.query(
+      `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","environment","external_id","plan_id","location","status")
+       VALUES ($1,$2,$3,'provision','production',$4,$5,$6,'pending')
+       ON CONFLICT ("external_id") DO NOTHING`,
+      [generateId(), inv.id, inv.user_id, `hb-inv-${inv.id}`, inv.plan_id ?? inv.plan_name, inv.location]
+    )
+  }
 }
 
 interface PaymentOrderRow {
@@ -212,195 +410,10 @@ export async function applyVerifiedCashfreePayment(input: {
         `UPDATE "payment_orders" SET "status" = 'paid', "updated_at" = now() WHERE "id" = $1`,
         [order.id]
       )
-      await client.query(
-        `INSERT INTO "in_app_notifications" ("id","user_id","category","title","body","href")
-         VALUES ($1,$2,'billing',$3,$4,$5)
-         ON CONFLICT DO NOTHING`,
-        [
-          `ian_paid_${inv.id}`,
-          inv.user_id,
-          `Payment received — ${inv.invoice_number}`,
-          `Your invoice ${inv.invoice_number} is now paid. Check Services for server status.`,
-          `/invoices/${encodeURIComponent(inv.id)}`,
-        ]
-      )
-
-      const { rows: dpRows } = await client.query<{ discord_user_id: string }>(
-        `SELECT "discord_user_id" FROM "discord_profiles" WHERE "user_id" = $1 LIMIT 1`,
-        [inv.user_id]
-      )
-      const { rows: uRows } = await client.query<{ emailVerified: boolean }>(
-        `SELECT "emailVerified" FROM "user" WHERE "id" = $1 LIMIT 1`,
-        [inv.user_id]
-      )
-
-      const receiptPayload = {
-        invoiceId: inv.id,
-        invoiceNumber: inv.invoice_number,
-        amountPaise: inv.amount_due_paise,
-        amountInr: inv.amount_due_paise / 100,
-        serviceName: inv.plan_name,
-        planName: inv.plan_name,
-        location: inv.location,
+      await finalizePaidInvoiceTx(client, inv, {
         paymentMethod: input.paymentGroup || "Cashfree",
-        paidAt: new Date().toISOString(),
-        invoiceUrl: `${config.canonicalAppUrl}/invoices/${encodeURIComponent(inv.id)}`,
-        customerName: inv.customer_name,
-      }
-
-      await enqueueNotification(
-        {
-          idempotencyKey: `billing:invoice_paid:email:${inv.id}`,
-          domain: "billing",
-          eventType: "billing.invoice_paid",
-          channel: "email",
-          recipientUserId: inv.user_id,
-          recipientAddress: inv.customer_email,
-          payload: receiptPayload,
-        },
-        client
-      )
-
-      if (dpRows[0]?.discord_user_id) {
-        await enqueueNotification(
-          {
-            idempotencyKey: `billing:invoice_paid:discord:${inv.id}`,
-            domain: "billing",
-            eventType: "billing.invoice_paid",
-            channel: "discord_dm",
-            recipientUserId: inv.user_id,
-            recipientAddress: dpRows[0].discord_user_id,
-            fallbackEmail: uRows[0]?.emailVerified ? inv.customer_email : null,
-            payload: receiptPayload,
-          },
-          client
-        )
-      }
-
-      // Consume any reserved coupon tied to this invoice atomically
-      await client.query(
-        `UPDATE "coupon_redemptions" SET "status" = 'consumed' WHERE "invoice_id" = $1 AND "status" = 'reserved'`,
-        [inv.id]
-      )
-
-      // Advance service renewal term & clear grace period on verified renewal payment
-      const { rows: invMeta } = await client.query<{
-        invoice_kind: string
-        service_id: string | null
-        selection_json: { hours?: number } | null
-      }>(`SELECT "invoice_kind", "service_id", "selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`, [inv.id])
-      if (invMeta[0]?.invoice_kind === "wallet_deposit") {
-        // Atomic idempotent wallet deposit — NEVER triggers provisioning, duplicate webhooks cannot double-credit
-        await creditWallet(client, {
-          userId: inv.user_id,
-          amountPaise: inv.amount_due_paise,
-          kind: "deposit",
-          referenceId: inv.id,
-          description: `Wallet deposit via Cashfree (${inv.invoice_number})`,
-        })
-      } else if (
-        (invMeta[0]?.invoice_kind === "upgrade" || invMeta[0]?.invoice_kind === "addon" || invMeta[0]?.invoice_kind === "cycle_change") &&
-        (invMeta[0].selection_json as { planChangeId?: string } | null)?.planChangeId
-      ) {
-        const pcId = String((invMeta[0].selection_json as { planChangeId?: string }).planChangeId)
-        await applyPaidModificationTx(client, pcId, inv.id)
-      } else if (invMeta[0]?.invoice_kind === "hourly_extension" && invMeta[0].service_id) {
-        const extHours = Math.max(1, Math.min(24, Number(invMeta[0].selection_json?.hours ?? 1)))
-        const { rows: hRows } = await client.query<{
-          id: string
-          expires_at: Date | null
-          status: string
-          suspension_reason_type: string | null
-          pterodactyl_server_id: number | null
-          plan_id: string
-          location: string
-        }>(`SELECT "id","expires_at","status","suspension_reason_type","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
-          invMeta[0].service_id,
-        ])
-        const hs = hRows[0]
-        if (hs && canAutoReactivateOnPayment(hs.suspension_reason_type)) {
-          const base = hs.expires_at && new Date(hs.expires_at) > new Date() ? new Date(hs.expires_at) : new Date()
-          const nextExp = new Date(base.getTime() + extHours * 3600 * 1000)
-          await client.query(
-            `UPDATE "services"
-             SET "expires_at" = $2,
-                 "billing_status" = 'paid',
-                 "status" = 'active',
-                 "lifecycle_state" = 'active',
-                 "data_retention_state" = 'active',
-                 "retention_ends_at" = NULL,
-                 "suspension_reason_type" = 'none',
-                 "hourly_reminder_sent_keys" = '{}'::text[],
-                 "updated_at" = now()
-             WHERE "id" = $1`,
-            [hs.id, nextExp]
-          )
-          await client.query(
-            `INSERT INTO "service_activity_logs" ("id","service_id","user_id","action","summary")
-             VALUES ($1,$2,$3,'hourly_extended',$4)`,
-            [generateId(), hs.id, inv.user_id, `Extended Hourly Lab session by +${extHours}h after verified payment.`]
-          )
-          if (hs.status === "suspended" && hs.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
-            await client.query(
-              `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
-               VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')
-               ON CONFLICT ("external_id") DO NOTHING`,
-              [generateId(), inv.id, hs.id, inv.user_id, `hourly-unsusp-${inv.id}`, hs.plan_id, hs.location, hs.pterodactyl_server_id]
-            )
-          }
-        }
-      } else if (invMeta[0]?.invoice_kind === "renewal" && invMeta[0].service_id) {
-        const { rows: svcRows } = await client.query<{
-          id: string
-          billing_cycle: string | null
-          renewal_at: Date | null
-          status: string
-          suspension_reason_type: string | null
-          pterodactyl_server_id: number | null
-          plan_id: string
-          location: string
-        }>(`SELECT "id","billing_cycle","renewal_at","status","suspension_reason_type","pterodactyl_server_id","plan_id","location" FROM "services" WHERE "id" = $1 FOR UPDATE`, [
-          invMeta[0].service_id,
-        ])
-        const svc = svcRows[0]
-        if (svc) {
-          const baseDate = svc.renewal_at && new Date(svc.renewal_at) > new Date() ? new Date(svc.renewal_at) : new Date()
-          const nextRenewal = addBillingCycle(baseDate, svc.billing_cycle)
-          const allowReactivate = canAutoReactivateOnPayment(svc.suspension_reason_type)
-            await client.query(
-              `UPDATE "services"
-               SET "renewal_at" = $2,
-                   "grace_until" = NULL,
-                   "billing_status" = 'paid',
-                   "status" = CASE WHEN $3 THEN 'active' ELSE "status" END,
-                   "lifecycle_state" = CASE WHEN $3 THEN 'active' ELSE "lifecycle_state" END,
-                   "data_retention_state" = CASE WHEN $3 THEN 'active' ELSE "data_retention_state" END,
-                   "retention_ends_at" = CASE WHEN $3 THEN NULL ELSE "retention_ends_at" END,
-                   "renewal_retry_count" = 0,
-                   "suspension_reason_type" = CASE WHEN $3 THEN 'none' ELSE "suspension_reason_type" END,
-                   "renewal_reminder_sent_keys" = '{}'::text[],
-                   "updated_at" = now()
-               WHERE "id" = $1`,
-              [svc.id, nextRenewal, allowReactivate]
-            )
-          if (allowReactivate && svc.status === "suspended" && svc.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
-            await client.query(
-              `INSERT INTO "provisioning_jobs" ("id","invoice_id","service_id","user_id","kind","external_id","plan_id","location","pterodactyl_server_id","status")
-               VALUES ($1,$2,$3,$4,'unsuspend',$5,$6,$7,$8,'pending')
-               ON CONFLICT ("external_id") DO NOTHING`,
-              [generateId(), inv.id, svc.id, inv.user_id, `unsuspend-${inv.id}`, svc.plan_id, svc.location, svc.pterodactyl_server_id]
-            )
-          }
-        }
-      } else if (order.environment === "production" && config.PROVISIONING_ENABLED) {
-        // STRICT ISOLATION: ONLY verified PRODUCTION payments can create provisioning jobs!
-        await client.query(
-          `INSERT INTO "provisioning_jobs" ("id","invoice_id","user_id","kind","environment","external_id","plan_id","location","status")
-           VALUES ($1,$2,$3,'provision','production',$4,$5,$6,'pending')
-           ON CONFLICT ("external_id") DO NOTHING`,
-          [generateId(), inv.id, inv.user_id, `hb-inv-${inv.id}`, inv.plan_id ?? inv.plan_name, inv.location]
-        )
-      }
+        environment: order.environment,
+      })
 
       // Server provisioning runs only when PROVISIONING_ENABLED=true.
       return { outcome: "paid" as const, invoiceId: inv.id, invoiceStatus: "paid" }
@@ -472,6 +485,136 @@ paymentsRouter.get("/invoices/:invoiceId/payments", requireAuth, async (req, res
   )
   res.json({ items: rows })
 })
+
+// POST /api/invoices/:invoiceId/payments/wallet — atomic server-authoritative wallet payment
+paymentsRouter.post(
+  "/invoices/:invoiceId/payments/wallet",
+  payCreateLimiter,
+  requireOnboardingComplete,
+  async (req, res) => {
+    const ctx = req.authCtx!
+    const lookup = String(req.params.invoiceId ?? "").trim()
+    if (!lookup) {
+      res.status(400).json({ error: "A valid invoiceId is required.", code: "INVALID_REQUEST" })
+      return
+    }
+
+    const result = await withTransaction(async (client) => {
+      const { rows: invRows } = await client.query<InvoiceRow>(
+        `SELECT * FROM "invoices"
+         WHERE "user_id" = $1 AND ("id" = $2 OR upper("invoice_number") = upper($2))
+         LIMIT 1
+         FOR UPDATE`,
+        [ctx.user.id, lookup]
+      )
+      const inv = invRows[0]
+      if (!inv) {
+        return { ok: false as const, status: 404, code: "NOT_FOUND", error: "Invoice not found." }
+      }
+      if (inv.status === "paid") {
+        return { ok: false as const, status: 409, code: "ALREADY_PAID", error: "This invoice is already paid." }
+      }
+      if (inv.status === "expired") {
+        return { ok: false as const, status: 409, code: "INVOICE_EXPIRED", error: "This invoice has expired. Start a new checkout to continue." }
+      }
+      if (inv.status !== "awaiting_payment") {
+        return { ok: false as const, status: 409, code: "INVOICE_NOT_PAYABLE", error: "This invoice is not payable." }
+      }
+      if (inv.invoice_kind === "wallet_deposit") {
+        return {
+          ok: false as const,
+          status: 400,
+          code: "WALLET_DEPOSIT_UNSUPPORTED",
+          error: "Wallet deposit invoices cannot be paid using your wallet balance.",
+        }
+      }
+      if (inv.amount_due_paise <= 0) {
+        return {
+          ok: false as const,
+          status: 400,
+          code: "ZERO_TOTAL",
+          error: "This invoice is ₹0 and requires no wallet deduction.",
+        }
+      }
+
+      const deb = await debitWalletForInvoice(client, {
+        userId: ctx.user.id,
+        invoiceId: inv.id,
+        amountPaise: inv.amount_due_paise,
+        kind: inv.invoice_kind === "hourly_extension" ? "hourly_extension_debit" : "renewal_debit",
+        description: `Paid invoice ${inv.invoice_number} — ${inv.plan_name}`,
+      })
+      if (!deb.ok) {
+        const isFrozen = deb.reason.toLowerCase().includes("frozen")
+        return {
+          ok: false as const,
+          status: 400,
+          code: isFrozen ? "WALLET_FROZEN" : "INSUFFICIENT_BALANCE",
+          error: deb.reason,
+        }
+      }
+
+      await client.query(
+        `INSERT INTO "payments" (
+           "id", "invoice_id", "user_id", "provider", "environment",
+           "provider_payment_id", "amount_paise", "currency", "status", "payment_method",
+           "flagged_for_review", "raw_summary_json", "paid_at"
+         ) VALUES ($1,$2,$3,'wallet',$4,$5,$6,'INR','success','HypeBite Wallet',false,$7::jsonb,now())`,
+        [
+          generateId(),
+          inv.id,
+          ctx.user.id,
+          config.CASHFREE_ENV,
+          `wallet-${deb.transactionId}`,
+          inv.amount_due_paise,
+          JSON.stringify({ transactionId: deb.transactionId, balanceAfterPaise: deb.balanceAfterPaise }),
+        ]
+      )
+      await client.query(
+        `UPDATE "invoices" SET "status" = 'paid', "status_label" = 'Paid (Wallet)', "paid_at" = now(), "updated_at" = now()
+         WHERE "id" = $1`,
+        [inv.id]
+      )
+
+      await finalizePaidInvoiceTx(client, inv, {
+        paymentMethod: "HypeBite Wallet",
+        environment: config.CASHFREE_ENV,
+      })
+
+      return {
+        ok: true as const,
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoice_number,
+        invoiceStatus: "paid" as const,
+        amountPaise: inv.amount_due_paise,
+        balanceAfterPaise: deb.balanceAfterPaise,
+        transactionId: deb.transactionId,
+      }
+    })
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code })
+      return
+    }
+
+    await recordAuditLog({
+      userId: ctx.user.id,
+      actorUserId: ctx.user.id,
+      targetId: result.invoiceId,
+      eventType: "billing.invoice_paid_wallet",
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+      metadata: {
+        invoiceNumber: result.invoiceNumber,
+        amountPaise: result.amountPaise,
+        balanceAfterPaise: result.balanceAfterPaise,
+        transactionId: result.transactionId,
+      },
+    }).catch(() => undefined)
+
+    res.json(result)
+  }
+)
 
 // POST /api/invoices/:invoiceId/payments/cashfree — create or reuse a payable Cashfree order
 paymentsRouter.post(

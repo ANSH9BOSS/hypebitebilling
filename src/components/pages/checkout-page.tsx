@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Cpu,
+  CreditCard,
   FileText,
   Loader2,
   Lock,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Search,
   Tag,
+  Wallet,
   X,
 } from "lucide-react"
 import { motion } from "motion/react"
@@ -134,6 +136,11 @@ export function CheckoutPage({
   const [submitError, setSubmitError] = React.useState<string | null>(null)
   const [receipt, setReceipt] = React.useState<InvoiceRecord | null>(null)
   const [reusedIdempotency, setReusedIdempotency] = React.useState(false)
+  const [receiptPayConfig, setReceiptPayConfig] = React.useState<{ enabled: boolean; mode: "sandbox" | "production" } | null>(null)
+  const [walletInfo, setWalletInfo] = React.useState<{ balancePaise: number; frozen: boolean } | null>(null)
+  const [receiptPayBusy, setReceiptPayBusy] = React.useState<"cashfree" | "wallet" | null>(null)
+  const [confirmWalletPay, setConfirmWalletPay] = React.useState(false)
+  const [receiptPayMsg, setReceiptPayMsg] = React.useState<{ tone: "success" | "error"; text: string } | null>(null)
   const [billingSummary, setBillingSummary] = React.useState<{
     name: string
     address: string
@@ -380,6 +387,87 @@ export function CheckoutPage({
     }
   }
 
+  React.useEffect(() => {
+    if (!receipt || receipt.status !== "awaiting_payment" || receipt.amountDuePaise <= 0 || !user || storefrontApi.isPreviewMode) return
+    let active = true
+    setConfirmWalletPay(false)
+    setReceiptPayMsg(null)
+    void (async () => {
+      const [cfg, wal] = await Promise.all([
+        apiJson<{ enabled: boolean; mode: "sandbox" | "production" }>("/api/payments/config"),
+        apiJson<{ balancePaise: number; frozen?: boolean }>("/api/wallet"),
+      ])
+      if (!active) return
+      if (cfg.ok) setReceiptPayConfig({ enabled: cfg.data.enabled, mode: cfg.data.mode })
+      if (wal.ok && typeof wal.data.balancePaise === "number") {
+        setWalletInfo({ balancePaise: wal.data.balancePaise, frozen: Boolean(wal.data.frozen) })
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [receipt?.id, receipt?.status, receipt?.amountDuePaise, user])
+
+  const handleReceiptCashfreePay = async () => {
+    if (!receipt) return
+    setReceiptPayBusy("cashfree")
+    setReceiptPayMsg(null)
+    try {
+      const res = await apiJson<{ checkoutUrl?: string; zeroTotalPaid?: boolean; error?: string }>(
+        "/api/payments/checkout/create",
+        { method: "POST", body: JSON.stringify({ invoiceId: receipt.id }) }
+      )
+      if (!res.ok) {
+        setReceiptPayMsg({ tone: "error", text: res.data?.error ?? "Could not start Cashfree checkout." })
+        return
+      }
+      if (res.data.zeroTotalPaid) {
+        setReceipt({ ...receipt, status: "paid", statusLabel: "Paid (Free)" })
+        return
+      }
+      if (res.data.checkoutUrl) {
+        window.location.href = res.data.checkoutUrl
+        return
+      }
+      setReceiptPayMsg({ tone: "error", text: "Checkout URL unavailable. Please open the invoice to retry." })
+    } catch (err) {
+      setReceiptPayMsg({ tone: "error", text: (err as Error).message || "Could not start Cashfree checkout." })
+    } finally {
+      setReceiptPayBusy(null)
+    }
+  }
+
+  const handleReceiptWalletPay = async () => {
+    if (!receipt) return
+    setReceiptPayBusy("wallet")
+    setReceiptPayMsg(null)
+    try {
+      const res = await apiJson<{ ok?: boolean; balanceAfterPaise?: number; error?: string }>(
+        `/api/invoices/${encodeURIComponent(receipt.id)}/payments/wallet`,
+        { method: "POST" }
+      )
+      if (!res.ok) {
+        setReceiptPayMsg({ tone: "error", text: res.data?.error ?? "Could not pay with wallet." })
+        setConfirmWalletPay(false)
+        return
+      }
+      if (typeof res.data.balanceAfterPaise === "number") {
+        setWalletInfo((prev) => ({ balancePaise: res.data.balanceAfterPaise!, frozen: prev?.frozen ?? false }))
+      }
+      setConfirmWalletPay(false)
+      setReceipt({ ...receipt, status: "paid", statusLabel: "Paid (Wallet)" })
+      setReceiptPayMsg({
+        tone: "success",
+        text: `Paid using your HypeBite Wallet. Remaining balance: ${formatINR(res.data.balanceAfterPaise ?? 0)}.`,
+      })
+    } catch (err) {
+      setReceiptPayMsg({ tone: "error", text: (err as Error).message || "Wallet payment failed." })
+      setConfirmWalletPay(false)
+    } finally {
+      setReceiptPayBusy(null)
+    }
+  }
+
   if (!order && !receipt) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center sm:px-6 lg:px-8">
@@ -521,6 +609,95 @@ export function CheckoutPage({
             ))}
           </div>
 
+          {receiptPayMsg && (
+            <div
+              className={`mt-6 rounded-xl border px-4 py-3 text-xs ${
+                receiptPayMsg.tone === "success"
+                  ? "border-success/35 bg-success/10 text-success"
+                  : "border-destructive/40 bg-destructive/10 text-destructive"
+              }`}
+            >
+              {receiptPayMsg.text}
+            </div>
+          )}
+
+          {receipt.status === "awaiting_payment" && receipt.amountDuePaise > 0 && !receipt.simulated && (
+            (() => {
+              const walletBalance = walletInfo?.balancePaise ?? 0
+              const walletFrozen = Boolean(walletInfo?.frozen)
+              const canAffordWallet = !walletFrozen && walletInfo !== null && walletBalance >= receipt.amountDuePaise
+              const shortfall = Math.max(0, receipt.amountDuePaise - walletBalance)
+              return (
+                <div className="mt-6 rounded-2xl border border-silver/25 bg-surface-subtle p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-silver/85">
+                      Choose payment method
+                    </h2>
+                    {walletInfo !== null && (
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        Wallet balance: <strong className="text-foreground">{formatINR(walletBalance)}</strong>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    {receiptPayConfig?.enabled && (
+                      <button
+                        type="button"
+                        disabled={Boolean(receiptPayBusy)}
+                        onClick={() => void handleReceiptCashfreePay()}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        {receiptPayBusy === "cashfree" ? <Loader2 className="size-4 animate-spin" /> : <CreditCard className="size-4" />}
+                        <span>Pay with Cashfree ({formatINR(receipt.amountDuePaise)})</span>
+                      </button>
+                    )}
+                    {confirmWalletPay ? (
+                      <div className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-silver/45 bg-background p-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(receiptPayBusy)}
+                          onClick={() => void handleReceiptWalletPay()}
+                          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+                        >
+                          {receiptPayBusy === "wallet" ? <Loader2 className="size-3.5 animate-spin" /> : <Wallet className="size-3.5" />}
+                          <span>Confirm {formatINR(receipt.amountDuePaise)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={receiptPayBusy === "wallet"}
+                          onClick={() => setConfirmWalletPay(false)}
+                          className="inline-flex min-h-8 items-center rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canAffordWallet || Boolean(receiptPayBusy)}
+                        onClick={() => setConfirmWalletPay(true)}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-silver/40 bg-background px-5 text-sm font-medium text-foreground transition-colors hover:border-silver hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Wallet className="size-4" aria-hidden="true" />
+                        <span>Pay with Wallet ({formatINR(receipt.amountDuePaise)})</span>
+                      </button>
+                    )}
+                  </div>
+                  {walletInfo !== null && (walletFrozen ? (
+                    <p className="text-[11px] text-destructive">Your wallet is currently frozen. Use Cashfree or contact support.</p>
+                  ) : !canAffordWallet ? (
+                    <p className="text-[11px] text-muted-foreground tabular-nums">
+                      You need {formatINR(shortfall)} more in your wallet to pay this invoice.{" "}
+                      <RouteLink to="/dashboard/wallet" className="text-silver underline underline-offset-2 hover:text-foreground">
+                        Add funds
+                      </RouteLink>
+                    </p>
+                  ) : null)}
+                </div>
+              )
+            })()
+          )}
+
           <div className="mt-8 flex flex-wrap items-center gap-3">
             {receipt.status === "paid" && (
               <RouteLink
@@ -533,11 +710,7 @@ export function CheckoutPage({
             )}
             <RouteLink
               to={`/invoices/${receipt.id}`}
-              className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-5 text-sm ${
-                receipt.status === "paid"
-                  ? "border border-border bg-background font-medium text-foreground hover:border-silver/45"
-                  : "bg-primary font-semibold text-primary-foreground"
-              }`}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border bg-background px-5 text-sm font-medium text-foreground hover:border-silver/45"
             >
               <span>Open invoice detail</span>
               <ArrowRight className="size-4" aria-hidden="true" />

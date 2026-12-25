@@ -50,6 +50,7 @@ interface InvoiceRow {
   invoice_number: string
   user_id: string
   idempotency_key: string
+  invoice_kind?: string
   status: InvoiceRecord["status"]
   status_label: string
   currency: "INR"
@@ -76,6 +77,7 @@ function mapInvoiceRow(row: InvoiceRow, notifications: NotificationDelivery[]): 
     id: row.id,
     invoiceNumber: row.invoice_number,
     idempotencyKey: row.idempotency_key,
+    ...(row.invoice_kind ? { invoiceKind: row.invoice_kind } : {}),
     status: row.status,
     statusLabel: row.status_label,
     currency: row.currency,
