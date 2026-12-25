@@ -17,6 +17,7 @@ import { adminLocationsLoggingRouter, publicLocationsRouter } from "./routes/loc
 import { adminCustomerMgmtRouter } from "./routes/customer-mgmt.ts"
 import { adminSupportRouter, customerSupportRouter, notificationsRouter } from "./routes/support-system.ts"
 import { adminSelectorsRouter } from "./routes/admin-selectors.ts"
+import { adminMappingsRouter, publicMappingsRouter } from "./routes/deployment-mappings.ts"
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
@@ -149,6 +150,7 @@ export function createApp() {
   app.use("/api", serviceMgmtRouter)
   app.use("/api", dashboardRouter)
   app.use("/api/admin/tickets", adminSupportRouter)
+  app.use("/api/admin/mappings", adminMappingsRouter)
   app.use("/api/admin", adminSelectorsRouter)
   app.use("/api/admin", adminCustomerMgmtRouter)
   app.use("/api/admin", adminLocationsLoggingRouter)
@@ -157,6 +159,7 @@ export function createApp() {
   app.use("/api/owner", ownerRouter)
   app.use("/api/owner", ownerOpsRouter)
   app.use("/api", publicLocationsRouter)
+  app.use("/api/public", publicMappingsRouter)
   app.use("/api", publicCmsRouter)
   app.use("/api", protectedRouter)
 

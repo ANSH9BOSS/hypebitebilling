@@ -53,6 +53,7 @@ import { AdminLocationsManager, AdminLogsManager } from "./locations-logging-vie
 import { AdminCustomersManager } from "./customers-views"
 import { AdminTicketsManager } from "./tickets-views"
 import { AdminServerCreateWizard } from "./server-create-wizard"
+import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
 import {
   AdminAutomationView,
   AdminCouponsView,
@@ -761,7 +762,7 @@ export default function AdminApp({
           ) : pathname === "/admin/coupons" ? (
             <AdminCouponsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/mappings" ? (
-            <AdminMappingsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+            <AdminDeploymentMappingsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/payments" ? (
             <AdminPaymentsView data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/invoices" || pathname === "/admin/orders" ? (
