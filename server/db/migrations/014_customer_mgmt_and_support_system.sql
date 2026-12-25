@@ -1,7 +1,10 @@
 -- Module 5: Complete Account & Customer Management
 -- Module 6: Advanced Real-Time Support Ticket, Departments, Templates, Automation, Ratings & In-App Notifications
 
--- 1. Enrich "user" with customer metadata & authentication lifecycle columns
+-- 1. Enrich "user" & "account_invitations" with customer metadata & role support
+ALTER TABLE "account_invitations"
+  ADD COLUMN IF NOT EXISTS "role" text NOT NULL DEFAULT 'customer';
+
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS "username" text,
   ADD COLUMN IF NOT EXISTS "customer_code" text,
