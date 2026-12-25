@@ -94,8 +94,18 @@ function NotificationBell({ enabled }: { enabled: boolean }) {
                   onClick={() => {
                     setOpen(false)
                     if (!n.read_at) {
-                      void apiJson(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: "POST" })
+                      const prevItems = items
+                      const prevUnread = unread
                       setUnread((c) => Math.max(0, c - 1))
+                      setItems((arr) =>
+                        arr.map((it) => (it.id === n.id ? { ...it, read_at: new Date().toISOString() } : it))
+                      )
+                      void apiJson(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: "POST" }).then((res) => {
+                        if (!res.ok) {
+                          setItems(prevItems)
+                          setUnread(prevUnread)
+                        }
+                      })
                     }
                   }}
                   className={`block py-2.5 px-1.5 rounded-lg hover:bg-surface-subtle ${n.read_at ? "opacity-70" : ""}`}

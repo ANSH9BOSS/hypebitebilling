@@ -1,9 +1,11 @@
 import { recordSubMetric, recordTimeoutFailure } from "./apm.ts"
+import { getCircuitBreaker } from "./circuit-breaker.ts"
 import { buildTraceparent, getTraceContext, withSpan } from "./tracing.ts"
 
 export interface FetchTimeoutOptions {
   target: string
   timeoutMs?: number
+  breakerName?: string
   /**
    * ONLY set retries > 0 for strictly safe/idempotent read operations (GET/HEAD).
    * NEVER enable automatic retries for financial charges, refunds, or server creation.
@@ -28,6 +30,7 @@ export class UpstreamTimeoutError extends Error {
 }
 
 export async function fetchWithTimeout(url: string, opts: FetchTimeoutOptions): Promise<Response> {
+  const runner = async (): Promise<Response> => {
   const timeoutMs = Math.max(500, Math.min(60_000, opts.timeoutMs ?? 8_000))
   const method = (opts.init?.method || "GET").toUpperCase()
   const safeIdempotent = method === "GET" || method === "HEAD"
@@ -88,6 +91,11 @@ export async function fetchWithTimeout(url: string, opts: FetchTimeoutOptions): 
     }
   }
   throw lastErr
+  }
+  if (opts.breakerName) {
+    return getCircuitBreaker(opts.breakerName).execute(runner)
+  }
+  return runner()
 }
 
 export async function withDeadline<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {

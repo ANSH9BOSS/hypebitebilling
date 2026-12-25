@@ -83,7 +83,7 @@ import {
 } from "./ops-views"
 import { AdminBackupsView, AdminReconciliationPanel } from "./ops-readiness-views"
 import { AdminBetaView, AdminLaunchControlView, AdminMonitoringView } from "./launch-ops-views"
-import { AdminPerformanceView, AdminRbacView } from "./security-rbac-apm-views"
+import { AdminPerformanceView, AdminQueuesView, AdminRbacView } from "./security-rbac-apm-views"
 
 interface NavItem {
   label: string
@@ -224,6 +224,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Backups", to: "/admin/backups", icon: Database },
       { label: "Monitoring", to: "/admin/monitoring", icon: Activity },
       { label: "Performance (P95)", to: "/admin/performance", icon: BarChart3 },
+      { label: "Queues & Breakers", to: "/admin/queues", icon: Layers },
       { label: "Private Beta", to: "/admin/beta", icon: Shield },
       { label: "Launch Control", to: "/admin/launch", icon: Shield },
       { label: "System Health", to: "/admin/settings", icon: HeartPulse },
@@ -874,6 +875,8 @@ export default function AdminApp({
             <AdminRbacView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/performance" ? (
             <AdminPerformanceView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/queues" ? (
+            <AdminQueuesView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/beta" ? (
             <AdminBetaView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/launch" ? (

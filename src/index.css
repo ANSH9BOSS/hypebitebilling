@@ -201,7 +201,33 @@ input[type="range"].hb-slider::-moz-range-thumb {
   cursor: pointer;
 }
 
+@keyframes hb-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.hb-skeleton {
+  background-image: linear-gradient(
+    90deg,
+    var(--card) 25%,
+    var(--accent) 50%,
+    var(--card) 75%
+  );
+  background-size: 200% 100%;
+  animation: hb-shimmer 1.6s ease-in-out infinite;
+}
+
+/* Safe-area support for notched mobile displays (320px–430px) */
+body {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .hb-skeleton {
+    animation: none !important;
+  }
   .hb-logo-sheen {
     animation: none !important;
   }

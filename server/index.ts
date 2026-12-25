@@ -3,6 +3,7 @@ import { config } from "./config.ts"
 import { runMigrations } from "./db/migrate.ts"
 import { closePool } from "./db/pool.ts"
 import { closeRedisCache } from "./lib/redis-cache.ts"
+import { markShuttingDown } from "./routes/resilience.ts"
 
 async function main() {
   if (config.AUTO_MIGRATE) {
@@ -21,7 +22,8 @@ async function main() {
   })
 
   const shutdown = async (signal: string) => {
-    console.log(`[server] Received ${signal}, shutting down gracefully...`)
+    console.log(`[server] Received ${signal}, draining connections gracefully...`)
+    markShuttingDown()
     server.close(async () => {
       await Promise.allSettled([closeRedisCache(), closePool()])
       process.exit(0)

@@ -486,3 +486,158 @@ export function AdminPerformanceView({
     </div>
   )
 }
+
+export function AdminQueuesView({
+  onNotify,
+}: {
+  onNotify: (msg: string, isErr?: boolean) => void
+}) {
+  const [data, setData] = React.useState<Record<string, unknown> | null>(null)
+  const [loading, setLoading] = React.useState(true)
+
+  const load = React.useCallback(async () => {
+    setLoading(true)
+    const res = await apiJson<Record<string, unknown>>("/api/admin/queues/overview")
+    if (res.ok) setData(res.data)
+    else onNotify("Failed to load queue overview.", true)
+    setLoading(false)
+  }, [onNotify])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  const retryJob = async (queue: "notifications" | "provisioning", id: string) => {
+    const res = await apiJson(`/api/admin/queues/${queue}/${encodeURIComponent(id)}/retry`, { method: "POST" })
+    if (res.ok) {
+      onNotify("Job queued for retry.")
+      void load()
+    } else onNotify("Retry failed.", true)
+  }
+
+  const cancelJob = async (queue: "notifications" | "provisioning", id: string) => {
+    const res = await apiJson(`/api/admin/queues/${queue}/${encodeURIComponent(id)}/cancel`, { method: "POST" })
+    if (res.ok) {
+      onNotify("Job cancelled.")
+      void load()
+    } else onNotify("Cancel failed.", true)
+  }
+
+  const resetBreaker = async (name: string) => {
+    const res = await apiJson(`/api/admin/circuit-breakers/${encodeURIComponent(name)}/reset`, { method: "POST" })
+    if (res.ok) {
+      onNotify(`Circuit breaker "${name}" reset to closed.`)
+      void load()
+    } else onNotify("Could not reset circuit breaker.", true)
+  }
+
+  const queues = (data?.queues ?? {}) as Record<string, Record<string, number>>
+  const breakers = (data?.circuitBreakers ?? []) as Array<{ name: string; state: string; recentFailures: number; totalRejected: number }>
+  const dead = (data?.deadLetters ?? {}) as { notifications?: Array<Record<string, unknown>>; provisioning?: Array<Record<string, unknown>> }
+  const locks = (data?.activeLocks ?? []) as Array<Record<string, unknown>>
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+            <Activity className="size-5 text-silver" /> Background Queues &amp; Circuit Breakers
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            PostgreSQL transactional outbox queues, dead-letter recovery, distributed locks, and external dependency circuit breakers.
+          </p>
+        </div>
+        <button type="button" onClick={() => void load()} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3 text-xs">
+          <RefreshCw className="size-3.5" /> Refresh
+        </button>
+      </div>
+
+      {loading && !data ? (
+        <div className="h-48 animate-pulse rounded-2xl border border-border bg-card" />
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            <div className="rounded-2xl border border-border bg-card p-4">
+              <p className="text-muted-foreground">Notification Queue</p>
+              <p className="mt-1 text-lg font-bold tabular-nums text-foreground">
+                Pending {queues.notifications?.pending ?? 0} · Sent {queues.notifications?.sent ?? 0}
+              </p>
+              <p className="text-[11px] text-muted-foreground">Failed {queues.notifications?.failed ?? 0} · Dead {queues.notifications?.dead_letter ?? 0}</p>
+            </div>
+            <div className="rounded-2xl border border-border bg-card p-4">
+              <p className="text-muted-foreground">Provisioning Queue</p>
+              <p className="mt-1 text-lg font-bold tabular-nums text-foreground">
+                Pending {queues.provisioning?.pending ?? 0} · Active {queues.provisioning?.completed ?? 0}
+              </p>
+              <p className="text-[11px] text-muted-foreground">Failed {queues.provisioning?.failed ?? 0} · Dead {queues.provisioning?.dead_letter ?? 0}</p>
+            </div>
+            <div className="rounded-2xl border border-border bg-card p-4">
+              <p className="text-muted-foreground">Instance Mode</p>
+              <p className="mt-1 font-mono text-sm font-semibold text-foreground">{String(data?.instanceId ?? "node").slice(0, 22)}</p>
+              <p className="text-[11px] text-emerald-400">Stateless-ready</p>
+            </div>
+            <div className="rounded-2xl border border-border bg-card p-4">
+              <p className="text-muted-foreground">Active Distributed Locks</p>
+              <p className="mt-1 text-lg font-bold tabular-nums text-foreground">{locks.length}</p>
+              <p className="text-[11px] text-muted-foreground">Single-leader cron protection</p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-foreground">Dependency Circuit Breakers</h2>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              {breakers.map((b) => (
+                <div key={b.name} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background p-3">
+                  <div>
+                    <div className="font-mono font-semibold text-foreground">{b.name}</div>
+                    <div className="text-[11px] text-muted-foreground">Failures: {b.recentFailures} · Rejected: {b.totalRejected}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                      b.state === "closed" ? "bg-emerald-500/15 text-emerald-400" : b.state === "half_open" ? "bg-amber-500/15 text-amber-400" : "bg-destructive/15 text-destructive"
+                    }`}>
+                      {b.state}
+                    </span>
+                    {b.state !== "closed" && (
+                      <button type="button" onClick={() => void resetBreaker(b.name)} className="rounded border border-border px-2 py-0.5 text-[10px]">
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-card p-4 space-y-3 text-xs">
+            <h2 className="text-sm font-semibold text-foreground">Failed &amp; Dead-Letter Jobs</h2>
+            {(dead.notifications?.length ?? 0) === 0 && (dead.provisioning?.length ?? 0) === 0 ? (
+              <p className="text-muted-foreground">Zero failed or dead-letter jobs. All durable queues are clear.</p>
+            ) : (
+              <div className="divide-y divide-border/50">
+                {(dead.provisioning ?? []).map((j) => (
+                  <div key={String(j.id)} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <span className="font-mono text-[11px] text-foreground">provisioning · {String(j.plan_id ?? j.id)} ({String(j.status)})</span>
+                    <div className="flex gap-1.5">
+                      <button type="button" onClick={() => void retryJob("provisioning", String(j.id))} className="rounded border border-border px-2.5 py-1">Retry</button>
+                      <button type="button" onClick={() => void cancelJob("provisioning", String(j.id))} className="rounded border border-destructive/40 px-2.5 py-1 text-destructive">Cancel</button>
+                    </div>
+                  </div>
+                ))}
+                {(dead.notifications ?? []).map((j) => (
+                  <div key={String(j.id)} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <span className="font-mono text-[11px] text-foreground">notification · {String(j.event_type)} ({String(j.channel)})</span>
+                    <div className="flex gap-1.5">
+                      <button type="button" onClick={() => void retryJob("notifications", String(j.id))} className="rounded border border-border px-2.5 py-1">Retry</button>
+                      <button type="button" onClick={() => void cancelJob("notifications", String(j.id))} className="rounded border border-destructive/40 px-2.5 py-1 text-destructive">Cancel</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

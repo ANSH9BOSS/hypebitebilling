@@ -16,6 +16,7 @@ import { formatINR } from "../../catalog/pricing"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
 import { DashboardShell, type DashboardShellUser } from "./dashboard-shell"
+import { SkeletonCard, SkeletonStatGrid } from "../ui/feedback-primitives"
 
 interface OverviewResponse {
   user: DashboardShellUser & { emailVerified: boolean; twoFactorEnabled: boolean }
@@ -215,15 +216,11 @@ export function DashboardOverview({
       }
     >
       {loading && !data ? (
-        <div className="space-y-6" aria-busy="true" aria-label="Loading dashboard">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-28 animate-pulse rounded-2xl border border-border bg-card" />
-            ))}
-          </div>
+        <div className="space-y-6">
+          <SkeletonStatGrid count={4} />
           <div className="grid gap-6 lg:grid-cols-2">
-            <div className="h-56 animate-pulse rounded-2xl border border-border bg-card" />
-            <div className="h-56 animate-pulse rounded-2xl border border-border bg-card" />
+            <SkeletonCard className="h-56" />
+            <SkeletonCard className="h-56" />
           </div>
         </div>
       ) : error ? (

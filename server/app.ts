@@ -14,6 +14,7 @@ import { distributedRateLimit } from "./lib/redis-rate-limit.ts"
 import { buildTraceparent, createTraceContext, recordSpan, runWithTrace } from "./lib/tracing.ts"
 import { attachRequestId, csrfOriginGuard, noStoreApiCache, redactSensitive } from "./middleware/security.ts"
 import { rbacAdminRouter } from "./routes/rbac.ts"
+import { healthProbesRouter, resilienceAdminRouter } from "./routes/resilience.ts"
 import { accountRouter, getMeHandler } from "./routes/account.ts"
 import { adminRouter } from "./routes/admin.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
@@ -167,6 +168,9 @@ export function createApp() {
     next()
   })
 
+  // Public liveness/readiness probes (minimal payload, zero secrets)
+  app.use(healthProbesRouter)
+
   // Apply cache prevention & CSRF guard across all /api routes
   app.use("/api", noStoreApiCache)
   app.use("/api", csrfOriginGuard)
@@ -242,6 +246,7 @@ export function createApp() {
   app.use("/api/admin/kb", kbAdminRouter)
   app.use("/api/admin/referrals", referralsAdminRouter)
   app.use("/api/admin", rbacAdminRouter)
+  app.use("/api/admin", resilienceAdminRouter)
   app.use("/api/admin", opsReadinessRouter)
   app.use("/api/admin", launchAdminRouter)
   app.use("/api", launchPublicRouter)
