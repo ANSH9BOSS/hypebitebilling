@@ -8,6 +8,7 @@ export type PublicLiveTopic =
   | "catalog"
   | "locations"
   | "mappings"
+  | "policies"
 
 type Listener = (topic: PublicLiveTopic) => void
 

@@ -8,6 +8,7 @@ export type PublicLiveTopic =
   | "catalog"
   | "locations"
   | "mappings"
+  | "policies"
 
 interface SseClient {
   id: number

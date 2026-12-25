@@ -55,6 +55,7 @@ import { AdminTicketsManager } from "./tickets-views"
 import { AdminServerCreateWizard } from "./server-create-wizard"
 import { AdminAutomationCenterView } from "./automation-center-view"
 import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
+import { AdminContactInquiriesView, AdminPoliciesManager } from "./policies-admin-view"
 import {
   AdminAutomationView,
   AdminCouponsView,
@@ -144,6 +145,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Hero Editor", to: "/admin/website/hero", icon: Globe },
       { label: "Announcements", to: "/admin/website/announcements", icon: Bell },
       { label: "Sections", to: "/admin/website/sections", icon: Layers },
+      { label: "Policy Pages", to: "/admin/website/policies", icon: FileText },
       { label: "Branding", to: "/admin/website/branding", icon: Globe },
       { label: "Media", to: "/admin/website/media", icon: HardDrive },
       { label: "SEO", to: "/admin/website/seo", icon: Globe },
@@ -153,6 +155,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Support",
     items: [
       { label: "Inbox", to: "/admin/tickets/inbox", icon: Ticket },
+      { label: "Contact Forms", to: "/admin/tickets/inquiries", icon: Mail },
       { label: "Departments", to: "/admin/tickets/departments", icon: Layers },
       { label: "Templates", to: "/admin/tickets/templates", icon: FileText },
       { label: "Automation", to: "/admin/tickets/automation", icon: RefreshCw },
@@ -775,8 +778,12 @@ export default function AdminApp({
             <AdminWebsiteSettingsEditor settingKey="seo" data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/branding" ? (
             <AdminWebsiteSettingsEditor settingKey="social" data={data} reload={load} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/tickets/inquiries" ? (
+            <AdminContactInquiriesView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname.startsWith("/admin/tickets") ? (
             <AdminTicketsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/website/policies" ? (
+            <AdminPoliciesManager onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/hero" ? (
             <AdminHeroEditor onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/announcements" ? (

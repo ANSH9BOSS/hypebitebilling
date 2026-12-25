@@ -23,6 +23,8 @@ import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
 import { emailOtpRouter } from "./routes/email-otp.ts"
+import { adminPoliciesRouter, publicPoliciesRouter } from "./routes/policies.ts"
+import { isCrawlablePolicyOrPricingPath, renderEnrichedPolicyHtml } from "./lib/policy-html.ts"
 import { ownerRouter } from "./routes/owner.ts"
 import { ownerOpsRouter } from "./routes/owner-ops.ts"
 import { cashfreeWebhookHandler, paymentsRouter } from "./routes/payments.ts"
@@ -159,12 +161,14 @@ export function createApp() {
   app.use("/api/admin", adminSelectorsRouter)
   app.use("/api/admin", adminCustomerMgmtRouter)
   app.use("/api/admin", adminLocationsLoggingRouter)
+  app.use("/api/admin/policies", adminPoliciesRouter)
   app.use("/api/admin", adminCmsCatalogRouter)
   app.use("/api/admin", adminRouter)
   app.use("/api/owner", ownerRouter)
   app.use("/api/owner", ownerOpsRouter)
   app.use("/api", publicLocationsRouter)
   app.use("/api/public", publicMappingsRouter)
+  app.use("/api", publicPoliciesRouter)
   app.use("/api", publicCmsRouter)
   app.use("/api", protectedRouter)
 
@@ -193,8 +197,13 @@ export function createApp() {
         },
       })
     )
-    app.get("*", (_req, res) => {
+    app.get("*", async (req, res) => {
       res.setHeader("Cache-Control", "no-store")
+      if (isCrawlablePolicyOrPricingPath(req.path)) {
+        const html = await renderEnrichedPolicyHtml(distDir, req.path)
+        res.status(200).type("html").send(html)
+        return
+      }
       res.sendFile(path.join(distDir, "index.html"))
     })
   }

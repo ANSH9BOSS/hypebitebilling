@@ -848,6 +848,16 @@ export function LandingPage({ isSignedIn }: LandingPageProps) {
               </div>
             </div>
           </div>
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5 text-xs text-muted-foreground">
+            <span>All published plans, specs, and billing durations fetched live from our catalog in INR (₹).</span>
+            <RouteLink
+              to="/pricing"
+              className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
+            >
+              <span>View full INR pricing catalog</span>
+              <ArrowRight className="size-3.5" aria-hidden="true" />
+            </RouteLink>
+          </div>
         </div>
       </section>
 

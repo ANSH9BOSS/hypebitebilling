@@ -23,6 +23,9 @@ import { StaffConsoleView } from "./components/dashboard/staff-console-view"
 import { TicketsView } from "./components/dashboard/tickets-view"
 import { OwnerConsoleView } from "./components/owner/owner-console"
 import { AnnouncementsPublicPage } from "./components/pages/announcements-public-page"
+import { ContactPage } from "./components/pages/contact-page"
+import { PolicyPage } from "./components/pages/policy-page"
+import { PricingPage } from "./components/pages/pricing-page"
 const AdminApp = React.lazy(() => import("./components/admin/admin-app"))
 import { apiJson, sanitizeNextPath, type MeResponse, type PendingDiscordPayload } from "./lib/auth-client"
 import { Footer } from "./components/layout/footer"
@@ -351,6 +354,30 @@ export default function App() {
 
     if (pathname === "/offers") {
       return <AnnouncementsPublicPage offersOnly />
+    }
+
+    if (pathname === "/contact") {
+      return <ContactPage />
+    }
+
+    if (pathname === "/terms") {
+      return <PolicyPage slug="terms" />
+    }
+
+    if (pathname === "/refund-policy") {
+      return <PolicyPage slug="refund-policy" />
+    }
+
+    if (pathname === "/privacy") {
+      return <PolicyPage slug="privacy" />
+    }
+
+    if (pathname === "/delivery-policy") {
+      return <PolicyPage slug="delivery-policy" />
+    }
+
+    if (pathname === "/pricing") {
+      return <PricingPage />
     }
 
     if (!storefrontApi.isPreviewMode && (pathname === "/admin" || pathname.startsWith("/admin/"))) {

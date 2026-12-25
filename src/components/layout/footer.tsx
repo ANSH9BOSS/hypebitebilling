@@ -28,7 +28,7 @@ export function Footer() {
             </div>
           </div>
 
-          <div className="grid gap-8 sm:grid-cols-3 lg:col-span-8">
+          <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-4 lg:col-span-8">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-foreground">
                 Hosting
@@ -132,6 +132,44 @@ export function Footer() {
 
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-foreground">
+                Policies &amp; Support
+              </h3>
+              <ul className="mt-4 space-y-2.5 text-sm text-muted-foreground">
+                <li>
+                  <RouteLink to="/pricing" className="transition-colors hover:text-foreground">
+                    Plans &amp; Pricing (INR)
+                  </RouteLink>
+                </li>
+                <li>
+                  <RouteLink to="/contact" className="transition-colors hover:text-foreground">
+                    Contact Us
+                  </RouteLink>
+                </li>
+                <li>
+                  <RouteLink to="/terms" className="transition-colors hover:text-foreground">
+                    Terms &amp; Conditions
+                  </RouteLink>
+                </li>
+                <li>
+                  <RouteLink to="/refund-policy" className="transition-colors hover:text-foreground">
+                    Refunds &amp; Cancellations
+                  </RouteLink>
+                </li>
+                <li>
+                  <RouteLink to="/privacy" className="transition-colors hover:text-foreground">
+                    Privacy Policy
+                  </RouteLink>
+                </li>
+                <li>
+                  <RouteLink to="/delivery-policy" className="transition-colors hover:text-foreground">
+                    Service Delivery Policy
+                  </RouteLink>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-foreground">
                 Contact Mailboxes
               </h3>
               <ul className="mt-4 space-y-2 text-xs text-muted-foreground">
@@ -156,9 +194,24 @@ export function Footer() {
 
         <div className="mt-12 flex flex-col gap-3 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <p>© {new Date().getFullYear()} HypeBite Hosting. All prices in INR (₹).</p>
-          <div className="flex flex-wrap items-center gap-4">
-            <RouteLink to="/checkout" className="hover:text-foreground">
-              Checkout
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <RouteLink to="/contact" className="hover:text-foreground">
+              Contact
+            </RouteLink>
+            <RouteLink to="/terms" className="hover:text-foreground">
+              Terms
+            </RouteLink>
+            <RouteLink to="/refund-policy" className="hover:text-foreground">
+              Refund Policy
+            </RouteLink>
+            <RouteLink to="/privacy" className="hover:text-foreground">
+              Privacy Policy
+            </RouteLink>
+            <RouteLink to="/delivery-policy" className="hover:text-foreground">
+              Service Delivery
+            </RouteLink>
+            <RouteLink to="/pricing" className="hover:text-foreground">
+              Pricing
             </RouteLink>
             <RouteLink to="/invoices" className="hover:text-foreground">
               Billing

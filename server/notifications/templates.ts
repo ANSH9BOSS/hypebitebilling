@@ -1718,6 +1718,34 @@ export function renderEmail(eventType: string, payload: Record<string, unknown>)
       })
     }
 
+    case "support.contact_inquiry": {
+      const referenceId = pickText(payload, ["referenceId"]) ?? "Inquiry"
+      const senderName = pickText(payload, ["senderName"]) ?? "Website visitor"
+      const senderEmail = pickText(payload, ["senderEmail"]) ?? "Not provided"
+      const department = pickText(payload, ["department"]) ?? "general"
+      const subject = pickText(payload, ["subject"]) ?? "Contact form inquiry"
+      const message = pickText(payload, ["message"]) ?? ""
+      const url = sanitizeHttpUrl(payload.url, billingUrl("/admin/tickets/inquiries"))
+      return renderEmailLayout(`[${referenceId}] ${subject}`, {
+        tone: "info",
+        statusLabel: department.toUpperCase(),
+        preheader: `New contact inquiry from ${senderName} (${senderEmail}).`,
+        heading: `New contact inquiry (${referenceId})`,
+        paragraphs: [
+          `A visitor submitted the public contact form on billing.hypebite.host.`,
+          message,
+        ],
+        rows: [
+          { label: "Reference", value: referenceId, monospace: true },
+          { label: "Department", value: department },
+          { label: "Name", value: senderName },
+          { label: "Reply-to email", value: senderEmail },
+          { label: "Subject", value: subject },
+        ],
+        cta: { label: "View in Admin", url },
+      })
+    }
+
     case "support.ticket_replied": {
       const ticketNumber = pickText(payload, ["ticketNumber"]) ?? "Ticket"
       const ticketSubject = pickText(payload, ["ticketSubject", "title"]) ?? "Support request"
