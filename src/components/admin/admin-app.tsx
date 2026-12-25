@@ -343,6 +343,7 @@ export default function AdminApp({
       "/admin/eggs": "/api/admin/eggs",
       "/admin/allocations": "/api/admin/allocations",
       "/admin/mappings": "/api/admin/mappings",
+      "/admin/servers/create": "/api/admin/servers",
       "/admin/servers": "/api/admin/servers",
       "/admin/provisioning": "/api/admin/provisioning",
       "/admin/tickets": "/api/admin/tickets",

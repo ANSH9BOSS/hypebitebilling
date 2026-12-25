@@ -2,6 +2,7 @@ import { BarChart3, Lock, MessageSquare, Send, Sparkles, Star } from "lucide-rea
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
+import { SearchableSelect } from "./selectors"
 
 function fmtDate(val: unknown): string {
   if (!val) return "—"
@@ -36,6 +37,7 @@ export function AdminTicketsManager({
   const [search, setSearch] = React.useState("")
   const [analytics, setAnalytics] = React.useState<Record<string, unknown> | null>(null)
   const [departments, setDepartments] = React.useState<Array<Record<string, unknown>>>([])
+  const [owners, setOwners] = React.useState<Array<Record<string, unknown>>>([])
   const [templates, setTemplates] = React.useState<Array<Record<string, unknown>>>([])
   const [automation, setAutomation] = React.useState<Record<string, unknown>>({})
   const [newTpl, setNewTpl] = React.useState({ title: "", category: "general", body: "" })
@@ -62,6 +64,7 @@ export function AdminTicketsManager({
   }, [])
 
   React.useEffect(() => {
+    void apiJson<{ owners: Array<Record<string, unknown>> }>("/api/admin/owners").then((r) => r.ok && setOwners(r.data.owners ?? []))
     if (isAnalytics) void apiJson<Record<string, unknown>>("/api/admin/tickets/analytics").then((r) => r.ok && setAnalytics(r.data))
     else if (isDepartments) void apiJson<{ items: Array<Record<string, unknown>> }>("/api/admin/tickets/departments").then((r) => r.ok && setDepartments(r.data.items ?? []))
     else if (isTemplates) void apiJson<{ items: Array<Record<string, unknown>> }>("/api/admin/tickets/templates").then((r) => r.ok && setTemplates(r.data.items ?? []))
@@ -317,13 +320,25 @@ export function AdminTicketsManager({
                   <p className="font-mono text-[10px] text-silver">{String(activeTicket.ticket_number)} · {String(activeTicket.department)}</p>
                   <h2 className="text-sm font-semibold text-foreground">{String(activeTicket.subject)}</h2>
                 </div>
-                <div className="flex gap-1.5 text-xs">
+                <div className="flex flex-wrap gap-1.5 text-xs">
                   <select value={String(activeTicket.status)} onChange={(e) => void updateField("status", { status: e.target.value }, "Status updated.")} className="h-8 rounded-lg border border-input bg-background px-2 text-[11px]">
                     {STATUSES.map((s) => <option key={s} value={s}>{s.replaceAll("_", " ")}</option>)}
                   </select>
                   <select value={String(activeTicket.priority)} onChange={(e) => void updateField("priority", { priority: e.target.value }, "Priority updated.")} className="h-8 rounded-lg border border-input bg-background px-2 text-[11px]">
                     {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
+                  <div className="w-44">
+                    <SearchableSelect
+                      placeholder="Assign owner…"
+                      value={String(activeTicket.assigned_owner_id ?? "")}
+                      onChange={(ownerId) => void updateField("assign", { ownerId: ownerId || null }, ownerId ? "Ticket assigned." : "Ticket unassigned.")}
+                      options={owners.map((o) => ({
+                        value: String(o.id),
+                        label: String(o.name || o.email),
+                        sublabel: String(o.email),
+                      }))}
+                    />
+                  </div>
                 </div>
               </div>
 

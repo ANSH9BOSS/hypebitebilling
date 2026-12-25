@@ -191,6 +191,11 @@ export function AdminServerCreateWizard({
               onNestChange={setNestId}
               onEggChange={(id, e) => { setEggId(id); setEgg(e) }}
             />
+            {egg && egg.docker_image ? (
+              <p className="rounded-xl border border-border bg-surface-subtle px-3 py-2 font-mono text-[11px] text-muted-foreground">
+                Docker image: <span className="text-foreground">{String(egg.docker_image)}</span>
+              </p>
+            ) : null}
           </section>
 
           <section className="rounded-2xl border border-border bg-card p-5 space-y-4">

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Search, Sparkles, X } from "lucide-react"
+import { Check, ChevronDown, RefreshCw, Search, Sparkles, X } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
 
@@ -19,6 +19,8 @@ export function SearchableSelect<T = unknown>({
   value,
   onChange,
   onSearchChange,
+  onRefresh,
+  recentKey,
   loading = false,
   disabled = false,
   allowClear = true,
@@ -30,6 +32,8 @@ export function SearchableSelect<T = unknown>({
   value: string
   onChange: (val: string, opt: SelectOption<T> | null) => void
   onSearchChange?: (q: string) => void
+  onRefresh?: () => void
+  recentKey?: string
   loading?: boolean
   disabled?: boolean
   allowClear?: boolean
@@ -39,6 +43,21 @@ export function SearchableSelect<T = unknown>({
   const [query, setQuery] = React.useState("")
   const [activeIdx, setActiveIdx] = React.useState(0)
   const boxRef = React.useRef<HTMLDivElement>(null)
+
+  const recordRecent = (val: string) => {
+    if (!recentKey || !val) return
+    try {
+      const k = `hb_sel_recent_${recentKey}`
+      const prev = JSON.parse(window.localStorage.getItem(k) || "[]") as string[]
+      const next = [val, ...prev.filter((x) => x !== val)].slice(0, 5)
+      window.localStorage.setItem(k, JSON.stringify(next))
+    } catch {}
+  }
+
+  const recentIds = React.useMemo(() => {
+    if (!recentKey || !open) return [] as string[]
+    try { return JSON.parse(window.localStorage.getItem(`hb_sel_recent_${recentKey}`) || "[]") as string[] } catch { return [] }
+  }, [recentKey, open])
 
   const selected = options.find((o) => o.value === value) ?? null
 
@@ -51,15 +70,21 @@ export function SearchableSelect<T = unknown>({
   }, [])
 
   const filtered = React.useMemo(() => {
-    if (onSearchChange) return options // Backend search drives filtering
-    const q = query.trim().toLowerCase()
-    if (!q) return options
-    return options.filter((o) =>
-      `${o.label} ${o.sublabel ?? ""} ${o.badge ?? ""} ${o.group ?? ""} ${o.value}`
-        .toLowerCase()
-        .includes(q)
-    )
-  }, [options, query, onSearchChange])
+    const base = onSearchChange
+      ? options
+      : !query.trim()
+        ? options
+        : options.filter((o) =>
+            `${o.label} ${o.sublabel ?? ""} ${o.badge ?? ""} ${o.group ?? ""} ${o.value}`
+              .toLowerCase()
+              .includes(query.trim().toLowerCase())
+          )
+    if (!query.trim() && recentIds.length > 0) {
+      const rank = new Map(recentIds.map((id, i) => [id, i]))
+      return [...base].sort((a, b) => (rank.get(a.value) ?? 99) - (rank.get(b.value) ?? 99))
+    }
+    return base
+  }, [options, query, onSearchChange, recentIds])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!open && (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ")) {
@@ -73,6 +98,7 @@ export function SearchableSelect<T = unknown>({
     else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => Math.max(0, i - 1)) }
     else if (e.key === "Enter" && filtered[activeIdx] && !filtered[activeIdx].disabled) {
       e.preventDefault()
+      recordRecent(filtered[activeIdx].value)
       onChange(filtered[activeIdx].value, filtered[activeIdx])
       setOpen(false)
       setQuery("")
@@ -143,6 +169,11 @@ export function SearchableSelect<T = unknown>({
               placeholder="Type to filter…"
               className="w-full bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
             />
+            {onRefresh && (
+              <button type="button" onClick={onRefresh} title="Refresh options" className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+                <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            )}
           </div>
           <ul className="max-h-64 overflow-y-auto p-1 text-xs">
             {loading ? (
@@ -159,6 +190,7 @@ export function SearchableSelect<T = unknown>({
                       disabled={opt.disabled}
                       onMouseEnter={() => setActiveIdx(idx)}
                       onClick={() => {
+                        recordRecent(opt.value)
                         onChange(opt.value, opt)
                         setOpen(false)
                         setQuery("")
@@ -632,5 +664,326 @@ export function PlanCascadeSelector({
         </p>
       )}
     </div>
+  )
+}
+
+export function MultiSelect({
+  label,
+  placeholder = "Select one or more…",
+  options,
+  values,
+  onChange,
+}: {
+  label?: string
+  placeholder?: string
+  options: SelectOption[]
+  values: string[]
+  onChange: (next: string[]) => void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const [q, setQ] = React.useState("")
+  const boxRef = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    const onDoc = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener("mousedown", onDoc)
+    return () => document.removeEventListener("mousedown", onDoc)
+  }, [])
+  const filtered = options.filter((o) =>
+    `${o.label} ${o.sublabel ?? ""} ${o.value}`.toLowerCase().includes(q.trim().toLowerCase())
+  )
+  const toggle = (val: string) =>
+    onChange(values.includes(val) ? values.filter((x) => x !== val) : [...values, val])
+
+  return (
+    <div ref={boxRef} className="relative space-y-1">
+      {label && <label className="block text-[11px] font-medium text-muted-foreground">{label}</label>}
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-xl border border-input bg-background px-2.5 py-1.5 text-left text-xs hover:border-silver/50"
+      >
+        {values.length === 0 ? (
+          <span className="text-muted-foreground">{placeholder}</span>
+        ) : (
+          values.map((v) => {
+            const o = options.find((x) => x.value === v)
+            return (
+              <span key={v} className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-subtle px-1.5 py-0.5 text-[11px]">
+                {o?.label ?? v}
+                <X
+                  className="size-3 cursor-pointer text-muted-foreground hover:text-foreground"
+                  onClick={(e) => { e.stopPropagation(); toggle(v) }}
+                />
+              </span>
+            )
+          })
+        )}
+        <ChevronDown className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+      </button>
+      {open && (
+        <div className="absolute left-0 right-0 z-50 mt-1 overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
+          <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+            <Search className="size-3.5 text-muted-foreground" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter…" className="w-full bg-transparent text-xs outline-none" />
+          </div>
+          <ul className="max-h-56 overflow-y-auto p-1 text-xs">
+            {filtered.map((o) => {
+              const checked = values.includes(o.value)
+              return (
+                <li key={o.value}>
+                  <button
+                    type="button"
+                    onClick={() => toggle(o.value)}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left ${checked ? "bg-accent text-foreground" : "hover:bg-surface-subtle"}`}
+                  >
+                    <span>{o.label}</span>
+                    {checked && <Check className="size-3.5 text-success" />}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function BillingCycleSelect({
+  value,
+  onChange,
+  includeHourly = false,
+}: {
+  value: string
+  onChange: (v: string) => void
+  includeHourly?: boolean
+}) {
+  return (
+    <SearchableSelect
+      label="Billing Cycle"
+      allowClear={false}
+      value={value}
+      onChange={(v) => onChange(v)}
+      options={[
+        ...(includeHourly ? [{ value: "hourly", label: "Hourly" }] : []),
+        { value: "weekly", label: "Weekly" },
+        { value: "monthly", label: "Monthly" },
+        { value: "yearly", label: "Yearly" },
+      ]}
+    />
+  )
+}
+
+export function ProductSelect({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (v: string) => void
+}) {
+  const { catalog, loading } = useAdminSelectorCatalog()
+  return (
+    <SearchableSelect
+      label="Product Category"
+      recentKey="product"
+      loading={loading}
+      value={value}
+      onChange={(v) => onChange(v)}
+      options={(catalog?.categories ?? []).map((c) => ({ value: c.id, label: c.name }))}
+    />
+  )
+}
+
+export function GameSelect({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (slug: string) => void
+}) {
+  const { catalog, loading } = useAdminSelectorCatalog()
+  return (
+    <SearchableSelect
+      label="Game"
+      recentKey="game"
+      loading={loading}
+      placeholder="Search 15 games…"
+      value={value}
+      onChange={(v) => onChange(v)}
+      options={(catalog?.games ?? []).map((g) => ({
+        value: g.slug,
+        label: g.name,
+        badge: `${g.plans.length} plans`,
+        sublabel: `${g.category} · from ₹${Math.round(g.startingPaise / 100)}/mo`,
+      }))}
+    />
+  )
+}
+
+export function PlanSelect({
+  value,
+  onChange,
+  category,
+}: {
+  value: string
+  onChange: (planId: string, plan: SelectorPlan | null) => void
+  category?: string
+}) {
+  const { catalog, loading } = useAdminSelectorCatalog()
+  const all = React.useMemo(() => {
+    if (!catalog) return []
+    const items: SelectorPlan[] = [
+      ...catalog.minecraftPlans,
+      ...catalog.discordBotPlans,
+      ...catalog.games.flatMap((g) => g.plans),
+      ...catalog.customPlans,
+    ]
+    return category ? items.filter((p) => p.productKind === category) : items
+  }, [catalog, category])
+  return (
+    <SearchableSelect
+      label="Plan"
+      recentKey="plan"
+      loading={loading}
+      placeholder="Search any plan by name, RAM, or game…"
+      value={value}
+      onChange={(v, opt) => onChange(v, (opt?.meta as SelectorPlan) ?? null)}
+      options={all.map((p) => ({
+        value: p.id,
+        label: `${p.gameName ? `${p.gameName} · ` : ""}${p.name} — ${p.ramGb} GB`,
+        badge: `₹${Math.round(p.monthlyPaise / 100)}/mo`,
+        sublabel: `${p.productKind}${p.tier ? ` · ${p.tier}` : ""} · ${p.cpuPercent}% CPU · ${p.storageGb} GB`,
+        meta: p,
+      }))}
+    />
+  )
+}
+
+export function NestSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const [nests, setNests] = React.useState<Array<{ id: number; name: string; eggCount: number }>>([])
+  const load = React.useCallback(() => {
+    void apiJson<{ nests: typeof nests }>("/api/admin/selectors/infrastructure").then((r) => r.ok && setNests(r.data.nests ?? []))
+  }, [])
+  React.useEffect(() => { load() }, [load])
+  return (
+    <SearchableSelect
+      label="Nest"
+      recentKey="nest"
+      onRefresh={load}
+      value={value}
+      onChange={(v) => onChange(v)}
+      options={nests.map((n) => ({ value: String(n.id), label: n.name, badge: `${n.eggCount} eggs`, sublabel: `ID #${n.id}` }))}
+    />
+  )
+}
+
+export function EggSelect({ nestId, value, onChange }: { nestId?: string; value: string; onChange: (id: string, egg: Record<string, unknown> | null) => void }) {
+  const [eggs, setEggs] = React.useState<Array<Record<string, unknown>>>([])
+  const load = React.useCallback(() => {
+    const qs = nestId ? `?nestId=${encodeURIComponent(nestId)}` : ""
+    void apiJson<{ eggs: typeof eggs }>(`/api/admin/selectors/infrastructure${qs}`).then((r) => r.ok && setEggs(r.data.eggs ?? []))
+  }, [nestId])
+  React.useEffect(() => { load() }, [load])
+  return (
+    <SearchableSelect
+      label="Egg / Runtime"
+      recentKey="egg"
+      onRefresh={load}
+      value={value}
+      onChange={(v, opt) => onChange(v, (opt?.meta as Record<string, unknown>) ?? null)}
+      options={eggs.map((e) => ({ value: String(e.id), label: String(e.name), badge: `#${String(e.id)}`, sublabel: String(e.docker_image || e.nest_name || ""), meta: e }))}
+    />
+  )
+}
+
+export function ServerSelect({ userId, value, onChange }: { userId?: string; value: string; onChange: (id: string) => void }) {
+  const [items, setItems] = React.useState<Array<Record<string, unknown>>>([])
+  const load = React.useCallback(() => {
+    const qs = userId ? `?userId=${encodeURIComponent(userId)}` : ""
+    void apiJson<{ items: typeof items }>(`/api/admin/selectors/servers${qs}`).then((r) => r.ok && setItems(r.data.items ?? []))
+  }, [userId])
+  React.useEffect(() => { load() }, [load])
+  return (
+    <SearchableSelect
+      label="Server / Service"
+      onRefresh={load}
+      value={value}
+      onChange={(v) => onChange(v)}
+      options={items.map((s) => ({
+        value: String(s.id),
+        label: String(s.service_name || s.plan_id),
+        badge: String(s.status),
+        sublabel: `${String(s.location)} · ${String(s.plan_id)}`,
+      }))}
+    />
+  )
+}
+
+export function InvoiceSelect({ userId, value, onChange }: { userId?: string; value: string; onChange: (id: string) => void }) {
+  const [items, setItems] = React.useState<Array<Record<string, unknown>>>([])
+  const load = React.useCallback(() => {
+    const qs = userId ? `?userId=${encodeURIComponent(userId)}` : ""
+    void apiJson<{ items: typeof items }>(`/api/admin/selectors/invoices${qs}`).then((r) => r.ok && setItems(r.data.items ?? []))
+  }, [userId])
+  React.useEffect(() => { load() }, [load])
+  return (
+    <SearchableSelect
+      label="Invoice"
+      onRefresh={load}
+      value={value}
+      onChange={(v) => onChange(v)}
+      options={items.map((i) => ({
+        value: String(i.id),
+        label: String(i.invoice_number),
+        badge: `₹${Math.round(Number(i.amount_due_paise ?? 0) / 100)}`,
+        sublabel: `${String(i.plan_name ?? "")} · ${String(i.status)}`,
+      }))}
+    />
+  )
+}
+
+export function CouponSelect({
+  label = "Coupon",
+  onlyPublic = false,
+  value,
+  onChange,
+}: {
+  label?: string
+  onlyPublic?: boolean
+  value: string
+  onChange: (code: string, coupon: Record<string, unknown> | null) => void
+}) {
+  const [items, setItems] = React.useState<Array<Record<string, unknown>>>([])
+  const [loading, setLoading] = React.useState(true)
+  const load = React.useCallback(() => {
+    setLoading(true)
+    void apiJson<{ items: typeof items }>("/api/admin/selectors/coupons").then((r) => {
+      if (r.ok) {
+        const list = (r.data.items ?? []).filter((c) => (!onlyPublic || c.is_public))
+        setItems(list)
+      }
+      setLoading(false)
+    })
+  }, [onlyPublic])
+  React.useEffect(() => { load() }, [load])
+  return (
+    <SearchableSelect
+      label={label}
+      loading={loading}
+      onRefresh={load}
+      placeholder="Search coupons…"
+      emptyText="No matching coupons found"
+      value={value}
+      onChange={(v, opt) => onChange(v, (opt?.meta as Record<string, unknown>) ?? null)}
+      options={items.map((c) => ({
+        value: String(c.code),
+        label: String(c.code),
+        badge: c.discount_type === "fixed_inr" ? `₹${Math.round(Number(c.discount_value) / 100)} OFF` : `${String(c.discount_value)}% OFF`,
+        sublabel: `${c.active ? "Active" : "Inactive"} · ${c.is_public ? "Public" : "Private"} · Used ${String(c.used_count ?? 0)}`,
+        meta: c,
+      }))}
+    />
   )
 }

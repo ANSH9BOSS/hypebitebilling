@@ -1,6 +1,9 @@
+import { CatalogDirectory } from "./catalog-directory"
+import { PlanList } from "./plan-list"
 import { ArrowDown, ArrowUp, Download, RefreshCw, RotateCcw, Trash2 } from "lucide-react"
 import * as React from "react"
 import { apiJson } from "../../lib/auth-client"
+import { CouponSelect } from "./selectors"
 
 function inr(paise: unknown): string {
   const n = Number(paise)
@@ -167,8 +170,16 @@ export function AdminAnnouncementsManager({ onNotify }: { onNotify: (msg: string
             <option value="published">Published (Live)</option>
             <option value="draft">Draft</option>
           </select>
-          <input value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Optional public coupon code" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
-          <input value={ctaHref} onChange={(e) => setCtaHref(e.target.value)} placeholder="Redeem URL (/minecraft/budget)" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
+          <CouponSelect
+            label="Linked public coupon (optional)"
+            onlyPublic
+            value={couponCode}
+            onChange={(code) => setCouponCode(code)}
+          />
+          <label className="space-y-1 text-xs">
+            <span className="block text-[11px] font-medium text-muted-foreground">Redeem URL</span>
+            <input value={ctaHref} onChange={(e) => setCtaHref(e.target.value)} placeholder="/minecraft/budget" className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs" />
+          </label>
         </div>
         <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Save announcement</button>
       </form>
@@ -255,43 +266,50 @@ export function AdminSectionManager({ onNotify }: { onNotify: (msg: string, err?
 }
 
 export function AdminProductsManager({
-  onNotify,
+  pathname, data, reload: load, onNotify,
 }: {
-  pathname?: string
-  data?: Record<string, unknown>
-  reload?: () => Promise<void>
+  pathname: string
+  data: Record<string, unknown>
+  reload: () => Promise<void>
   onNotify: (msg: string, err?: boolean) => void
 }) {
-  const [plans, setPlans] = React.useState<Array<Record<string, unknown>>>([])
-  const [history, setHistory] = React.useState<Array<Record<string, unknown>>>([])
-  const [q, setQ] = React.useState("")
+  const plans = (data.items ?? []) as Array<Record<string, unknown>>
+  const history = plans.filter(row => ["plan","category","bulk_pricing","catalog","addon"].includes(String(row.entity_type)))
   const [bulkMode, setBulkMode] = React.useState<"percent_inc" | "per_gb_monthly_paise">("per_gb_monthly_paise")
-  const [bulkValue, setBulkValue] = React.useState("4000")
+  const [bulkValue, setBulkValue] = React.useState("40")
   const [bulkTier, setBulkTier] = React.useState("budget")
   const [bulkPreview, setBulkPreview] = React.useState<Array<Record<string, unknown>> | null>(null)
 
-  const [newPlanId, setNewPlanId] = React.useState("")
-  const [newPlanName, setNewPlanName] = React.useState("")
-  const [newPlanKind, setNewPlanKind] = React.useState("game")
-  const [newPlanRam, setNewPlanRam] = React.useState("4")
-  const [newPlanPriceInr, setNewPlanPriceInr] = React.useState("299")
-
-  const load = React.useCallback(async () => {
-    const [p, h] = await Promise.all([
-      apiJson<{ items: Array<Record<string, unknown>> }>(`/api/admin/plans${q ? `?q=${encodeURIComponent(q)}` : ""}`),
-      apiJson<{ items: Array<Record<string, unknown>> }>("/api/admin/catalog/history"),
-    ])
-    if (p.ok) setPlans(p.data.items ?? [])
-    if (h.ok) setHistory(h.data.items ?? [])
-  }, [q])
-  React.useEffect(() => { void load() }, [load])
-
+  const [busy, setBusy] = React.useState(false)
+  const isPricing = pathname.endsWith("/pricing")
+  const isHistory = pathname.endsWith("/history")
+  if (pathname.endsWith("/categories") || pathname.endsWith("/addons")) {
+    return <CatalogDirectory addons={pathname.endsWith("/addons")} data={data} reload={load}/>
+  }
+  if (!isPricing && !isHistory && !pathname.endsWith("/import")) {
+    return <PlanList plans={plans} overview={pathname === "/admin/products"} reload={load}/>
+  }
+  async function updatePrices(preview: boolean) {
+    setBusy(true)
+    try {
+      const value = bulkMode === "percent_inc" ? Number(bulkValue) : Math.round(Number(bulkValue)*100)
+      const result = await apiJson<{changes: Array<Record<string, unknown>>}>("/api/admin/pricing/bulk", {
+        method: "POST", body: JSON.stringify({ productKind:"minecraft", tier:bulkTier, mode:bulkMode, value, preview })
+      })
+      if (!result.ok) return onNotify("Could not update prices. Check the amount and try again.", true)
+      setBulkPreview(preview ? result.data.changes : null)
+      if (!preview) onNotify("Monthly prices updated.")
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div className="space-y-5">
+      {pathname.endsWith("/import") &&
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-5">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">Database-Backed Catalog ({plans.length} plans)</h2>
-          <p className="text-xs text-muted-foreground">Authoritative PostgreSQL catalog — changes take effect without rebuilding.</p>
+          <h2 className="text-sm font-semibold text-foreground">Import catalog · {plans.length} existing plans</h2>
+          <p className="text-xs text-muted-foreground">Add missing official plans and keep your existing prices.</p>
         </div>
         <button
           type="button"
@@ -306,61 +324,22 @@ export function AdminProductsManager({
         </button>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const r = await apiJson("/api/admin/plans", {
-              method: "POST",
-              body: JSON.stringify({
-                planId: newPlanId,
-                name: newPlanName,
-                productKind: newPlanKind,
-                ramGb: Number(newPlanRam),
-                monthlyPaise: Math.round(Number(newPlanPriceInr) * 100),
-                status: "published",
-              }),
-            })
-            if (r.ok) { setNewPlanId(""); setNewPlanName(""); onNotify("Plan published."); void load() }
-            else onNotify(String((r.data as { error?: string })?.error ?? "Plan save failed."), true)
-          }}
-          className="space-y-3 rounded-2xl border border-border bg-card p-5"
-        >
-          <h3 className="text-sm font-semibold text-foreground">Create / Update Plan</h3>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <input required value={newPlanId} onChange={(e) => setNewPlanId(e.target.value)} placeholder="plan-id (lowercase-hyphens)" className="h-9 rounded-xl border border-input bg-background px-3 font-mono text-xs" />
-            <input required value={newPlanName} onChange={(e) => setNewPlanName(e.target.value)} placeholder="Plan Name" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-            <select value={newPlanKind} onChange={(e) => setNewPlanKind(e.target.value)} className="h-9 rounded-xl border border-input bg-background px-2 text-xs">
-              <option value="minecraft">Minecraft</option>
-              <option value="game">Game</option>
-              <option value="discord-bot">Discord Bot</option>
-              <option value="hourly-lab">Hourly Lab</option>
-            </select>
-            <input required type="number" value={newPlanRam} onChange={(e) => setNewPlanRam(e.target.value)} placeholder="RAM GB" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-            <input required type="number" value={newPlanPriceInr} onChange={(e) => setNewPlanPriceInr(e.target.value)} placeholder="Monthly INR (₹)" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-          </div>
-          <button type="submit" className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground">Publish plan</button>
-        </form>
-
-        <div className="space-y-3 rounded-2xl border border-border bg-card p-5">
-          <h3 className="text-sm font-semibold text-foreground">Bulk Pricing Editor (Preview → Apply)</h3>
-          <div className="grid gap-2 sm:grid-cols-3">
-            <input value={bulkTier} onChange={(e) => setBulkTier(e.target.value)} placeholder="Tier (budget)" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-            <select value={bulkMode} onChange={(e) => setBulkMode(e.target.value as "percent_inc" | "per_gb_monthly_paise")} className="h-9 rounded-xl border border-input bg-background px-2 text-xs">
-              <option value="per_gb_monthly_paise">₹/GB/mo (paise)</option>
-              <option value="percent_inc">Increase %</option>
-            </select>
-            <input type="number" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} placeholder="Value" className="h-9 rounded-xl border border-input bg-background px-3 text-xs" />
-          </div>
-          <div className="flex gap-2">
-            <button type="button" onClick={async () => {
-              const r = await apiJson<{ changes: Array<Record<string, unknown>> }>("/api/admin/pricing/bulk", { method: "POST", body: JSON.stringify({ productKind: "minecraft", tier: bulkTier, mode: bulkMode, value: Number(bulkValue), preview: true }) })
-              if (r.ok) setBulkPreview(r.data.changes ?? [])
-            }} className="h-9 rounded-xl border border-border bg-background px-3 text-xs font-medium">Preview diff</button>
-            <button type="button" disabled={!bulkPreview} onClick={async () => {
-              const r = await apiJson("/api/admin/pricing/bulk", { method: "POST", body: JSON.stringify({ productKind: "minecraft", tier: bulkTier, mode: bulkMode, value: Number(bulkValue), preview: false }) })
-              if (r.ok) { setBulkPreview(null); onNotify("Bulk pricing applied (rollback snapshot saved)."); void load() }
-            }} className="h-9 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-40">Apply live</button>
+      }
+      {isPricing &&
+        <div className="space-y-4 rounded-2xl border border-border bg-card p-5">
+          <h2 className="text-lg font-semibold">Minecraft monthly pricing</h2>
+          <fieldset disabled={busy} onChange={() => setBulkPreview(null)} className="grid gap-4 text-sm sm:grid-cols-3">
+            <label>Tier<select value={bulkTier} onChange={e=>setBulkTier(e.target.value)} className="mt-1 block w-full rounded-lg border border-input bg-background p-2">
+              <option value="budget">Budget</option><option value="standard">Standard</option><option value="premium">Premium</option>
+            </select></label>
+            <label>Adjustment<select value={bulkMode} onChange={e=>setBulkMode(e.target.value as typeof bulkMode)} className="mt-1 block w-full rounded-lg border border-input bg-background p-2">
+              <option value="per_gb_monthly_paise">Set monthly rate per GB</option><option value="percent_inc">Increase by percentage</option>
+            </select></label>
+            <label>{bulkMode==="percent_inc"?"Increase (%)":"Rate (₹/GB)"}<input type="number" min="0.01" step=".01" value={bulkValue} onChange={e=>setBulkValue(e.target.value)} className="mt-1 block w-full rounded-lg border border-input bg-background p-2"/></label>
+          </fieldset>
+          <div className="flex gap-3 text-sm">
+            <button disabled={busy || !(Number(bulkValue)>0)} onClick={()=>void updatePrices(true)} className="rounded-lg border border-border px-4 py-2">Preview changes</button>
+            <button disabled={busy || !bulkPreview?.length} onClick={()=>void updatePrices(false)} className="rounded-lg bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40">Apply prices</button>
           </div>
           {bulkPreview && (
             <ul className="max-h-36 overflow-y-auto divide-y divide-border text-[11px] font-mono">
@@ -373,21 +352,23 @@ export function AdminProductsManager({
             </ul>
           )}
         </div>
-      </div>
-
+      }
+      {isHistory &&
       <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground">Catalog History &amp; Rollback</h3>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter plans…" className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs" />
-        </div>
-        <ul className="divide-y divide-border text-xs">
-          {history.slice(0, 10).map((h) => (
-            <li key={String(h.id)} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <span className="font-mono">{String(h.action)} · {String(h.entity_type)}:{String(h.entity_id)} ({String(h.affected_count)} rows)</span>
-              {Boolean(h.previous_json) && (
+        <h2 className="text-lg font-semibold">Catalog history</h2>
+        {!history.length && <p>No catalog changes in recent activity.</p>}
+        <ul className="divide-y divide-border text-sm">
+          {history.map((h) => (
+            <li key={String(h.id)} className="flex flex-wrap items-center justify-between gap-2 py-3">
+              <div>
+                <p className="capitalize">{String(h.entity_type).replaceAll("_"," ")} · {String(h.action)} · {String(h.affected_count)} affected</p>
+                <p className="text-xs text-muted-foreground">{String(h.actor_email ?? "System")} · {new Date(String(h.created_at)).toLocaleString("en-IN")}</p>
+              </div>
+              {Boolean(h.previous_json) && ["plan","bulk_pricing"].includes(String(h.entity_type)) && (
                 <button type="button" onClick={async () => {
+                  if (!window.confirm("Restore the previous monthly prices and any saved plan name and status?")) return
                   const r = await apiJson(`/api/admin/catalog/history/${encodeURIComponent(String(h.id))}/rollback`, { method: "POST" })
-                  if (r.ok) { onNotify("Rolled back catalog change."); void load() }
+                  if (r.ok) { onNotify("Rolled back catalog change."); void load() } else onNotify("Could not restore this change.", true)
                 }} className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px]">
                   <RefreshCw className="size-3" /> Rollback
                 </button>
@@ -396,6 +377,6 @@ export function AdminProductsManager({
           ))}
         </ul>
       </div>
-    </div>
+    }</div>
   )
 }
