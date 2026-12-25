@@ -35,7 +35,8 @@ const CATEGORY_META: Record<string, { label: string; route: string; order: numbe
 
 function fmtInr(paise: number | null | undefined): string {
   if (typeof paise !== "number" || !Number.isFinite(paise)) return "—"
-  return `₹${(paise / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`
+  const frac = paise % 100 === 0 ? 0 : 2
+  return `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: frac, maximumFractionDigits: 2 })}`
 }
 
 function planActionRoute(plan: CatalogPlanRow): string {

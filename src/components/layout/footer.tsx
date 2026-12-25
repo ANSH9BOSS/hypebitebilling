@@ -174,17 +174,17 @@ export function Footer() {
               </h3>
               <ul className="mt-4 space-y-2 text-xs text-muted-foreground">
                 {CONTACT_MAILBOXES.map((box) => (
-                  <li key={box.email} className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                  <li key={box.email} className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <span className="block text-foreground/85">{box.department}</span>
                       <a
                         href={`mailto:${box.email}`}
-                        className="font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                        className="block break-all font-mono text-[11px] leading-snug text-muted-foreground transition-colors hover:text-foreground"
                       >
                         {box.email}
                       </a>
                     </div>
-                    <CopyButton text={box.email} label="" copiedLabel="Copied" className="px-1.5" />
+                    <CopyButton text={box.email} label="" copiedLabel="Copied" className="shrink-0 px-1.5" />
                   </li>
                 ))}
               </ul>

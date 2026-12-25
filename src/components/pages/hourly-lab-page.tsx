@@ -425,7 +425,7 @@ export function HourlyLabPage({ onSelectOrder }: HourlyLabPageProps) {
             <div className="flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-silver/80">
                 <MapPin className="size-3.5" aria-hidden="true" />
-                3. Select location <span className="text-warning">*</span>
+                {tier ? "3" : "2"}. Select location <span className="text-warning">*</span>
               </h2>
               {selectedLocation && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
@@ -490,7 +490,7 @@ export function HourlyLabPage({ onSelectOrder }: HourlyLabPageProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-silver/80">
                 <Cpu className="size-3.5" aria-hidden="true" />
-                4. Select server software (Egg) <span className="text-warning">*</span>
+                {tier ? "4" : "3"}. Select server software (Egg) <span className="text-warning">*</span>
               </h2>
               {selectedEgg && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-success">

@@ -280,7 +280,7 @@ export function ContactPage() {
                     <select
                       value={department}
                       onChange={(e) => setDepartment(e.target.value as typeof department)}
-                      className="h-10 w-full rounded-xl border border-border bg-background px-3.5 text-sm text-foreground focus:border-silver focus:outline-none"
+                      className="block h-10 w-full rounded-xl border border-border bg-background px-3.5 py-2 text-sm leading-5 text-foreground focus:border-silver focus:outline-none"
                     >
                       <option value="support">Technical Support</option>
                       <option value="billing">Billing &amp; Invoices</option>
