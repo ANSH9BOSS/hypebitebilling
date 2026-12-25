@@ -54,8 +54,8 @@ export function HomepageAnnouncementsSection() {
   const { navigate } = useRouter()
 
   React.useEffect(() => {
-    void apiJson<{ items: PublicAnnouncement[] }>("/api/public/announcements?position=homepage").then((r) => {
-      if (r.ok && Array.isArray(r.data.items)) setItems(r.data.items.slice(0, 4))
+    void apiJson<{ items: PublicAnnouncement[] }>("/api/public/announcements").then((r) => {
+      if (r.ok && Array.isArray(r.data.items)) setItems(r.data.items.slice(0, 6))
     })
   }, [])
 

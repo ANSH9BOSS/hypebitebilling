@@ -181,12 +181,6 @@ export function DashboardShell({
       icon: LifeBuoy,
       match: (p) => p.startsWith("/dashboard/tickets"),
     },
-    {
-      label: "Announcements",
-      to: "/dashboard/announcements",
-      icon: Megaphone,
-      match: (p) => p.startsWith("/dashboard/announcements"),
-    },
   ]
 
   const accountItems: NavItem[] = [

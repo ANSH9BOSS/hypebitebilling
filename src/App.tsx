@@ -459,14 +459,7 @@ export default function App() {
       const slug = pathname.startsWith("/dashboard/announcements/")
         ? decodeURIComponent(pathname.slice("/dashboard/announcements/".length))
         : null
-      return (
-        <AnnouncementsView
-          pathname={pathname}
-          user={user}
-          selectedSlug={slug}
-          onSignOut={() => void handleSignOut()}
-        />
-      )
+      return <AnnouncementsPublicPage slug={slug} />
     }
 
     if (pathname === "/invoices") {

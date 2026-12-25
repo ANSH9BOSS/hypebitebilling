@@ -474,40 +474,6 @@ export function DashboardOverview({
               )}
             </section>
 
-            {/* Hidden when there are zero published announcements */}
-            {data.announcements.length > 0 && (
-              <section className="rounded-2xl border border-border bg-card p-5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Megaphone className="size-4 text-silver/80" aria-hidden="true" />
-                    <h2 className="text-base font-semibold text-foreground">Announcements</h2>
-                  </div>
-                  <a
-                    href="https://status.hypebite.host"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    <span>System status</span>
-                    <ExternalLink className="size-3" aria-hidden="true" />
-                  </a>
-                </div>
-                <ul className="mt-4 divide-y divide-border/70">
-                  {data.announcements.map((a) => (
-                    <li key={a.id} className="py-3">
-                      <RouteLink
-                        to={`/dashboard/announcements/${encodeURIComponent(a.slug)}`}
-                        className="text-sm font-medium text-foreground hover:underline"
-                      >
-                        {a.title}
-                      </RouteLink>
-                      <p className="mt-0.5 text-xs text-muted-foreground">{a.summary}</p>
-                      <p className="mt-1 text-[11px] text-muted-foreground">{formatDate(a.publishedAt)}</p>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
           </div>
         </div>
       ) : null}
