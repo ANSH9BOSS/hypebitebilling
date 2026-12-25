@@ -12,6 +12,7 @@ import {
   Shield,
   ShieldAlert,
   User,
+  Wallet,
   X,
 } from "lucide-react"
 import * as React from "react"
@@ -172,6 +173,12 @@ export function DashboardShell({
       to: "/invoices",
       icon: FileText,
       match: (p) => p.startsWith("/invoices"),
+    },
+    {
+      label: "Wallet",
+      to: "/dashboard/wallet",
+      icon: Wallet,
+      match: (p) => p.startsWith("/dashboard/wallet"),
     },
     {
       label: "Quotes",

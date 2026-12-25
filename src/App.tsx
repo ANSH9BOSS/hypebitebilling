@@ -19,6 +19,7 @@ import { DashboardOverview } from "./components/dashboard/dashboard-overview"
 import { QuotesView } from "./components/dashboard/quotes-view"
 import { ServerManagementView, type ServerMgmtTab } from "./components/dashboard/server-management"
 import { ServicesView } from "./components/dashboard/services-view"
+import { WalletView } from "./components/dashboard/wallet-view"
 import { StaffConsoleView } from "./components/dashboard/staff-console-view"
 import { TicketsView } from "./components/dashboard/tickets-view"
 import { OwnerConsoleView } from "./components/owner/owner-console"
@@ -405,6 +406,16 @@ export default function App() {
     if (pathname === "/dashboard") {
       return (
         <DashboardOverview
+          pathname={pathname}
+          user={user}
+          onSignOut={() => void handleSignOut()}
+        />
+      )
+    }
+
+    if (pathname === "/dashboard/wallet") {
+      return (
+        <WalletView
           pathname={pathname}
           user={user}
           onSignOut={() => void handleSignOut()}

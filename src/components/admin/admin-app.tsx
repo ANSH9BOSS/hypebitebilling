@@ -55,6 +55,7 @@ import { AdminTicketsManager } from "./tickets-views"
 import { AdminServerCreateWizard } from "./server-create-wizard"
 import { AdminAutomationCenterView } from "./automation-center-view"
 import { AdminDeploymentMappingsView } from "./deployment-mappings-view"
+import { AdminLifecycleSectionView, AdminWalletView } from "./lifecycle-views"
 import { AdminContactInquiriesView, AdminPoliciesManager } from "./policies-admin-view"
 import {
   AdminPterodactylAccountsView,
@@ -113,7 +114,11 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Coupons", to: "/admin/coupons", icon: Tag },
       { label: "Subscriptions", to: "/admin/subscriptions", icon: Layers },
       { label: "Renewals", to: "/admin/renewals", icon: Clock },
+      { label: "Wallet", to: "/admin/wallet", icon: Wallet },
+      { label: "Expiring Services", to: "/admin/expiring-services", icon: Clock },
+      { label: "Suspended Services", to: "/admin/suspended-services", icon: Lock },
       { label: "Hourly Lab", to: "/admin/hourly-lab", icon: Clock },
+      { label: "Background Jobs", to: "/admin/background-jobs", icon: RefreshCw },
     ],
   },
   {
@@ -351,9 +356,13 @@ export default function AdminApp({
       "/admin/payments": "/api/owner/payment-center",
       "/admin/refunds": "/api/admin/refunds",
       "/admin/coupons": "/api/admin/coupons",
-      "/admin/subscriptions": "/api/admin/subscriptions",
-      "/admin/renewals": "/api/admin/renewals",
-      "/admin/hourly-lab": "/api/admin/hourly-lab",
+      "/admin/subscriptions": "/api/admin/lifecycle/overview",
+      "/admin/renewals": "/api/admin/lifecycle/overview",
+      "/admin/wallet": "/api/admin/wallet",
+      "/admin/expiring-services": "/api/admin/lifecycle/overview",
+      "/admin/suspended-services": "/api/admin/lifecycle/overview",
+      "/admin/hourly-lab": "/api/admin/lifecycle/overview",
+      "/admin/background-jobs": "/api/admin/lifecycle/overview",
       "/admin/products": "/api/admin/plans",
       "/admin/products/categories": "/api/admin/categories",
       "/admin/products/addons": "/api/admin/addons",
@@ -760,6 +769,20 @@ export default function AdminApp({
                 ]}
               />
             </div>
+          ) : pathname === "/admin/wallet" ? (
+            <AdminWalletView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/subscriptions" ? (
+            <AdminLifecycleSectionView mode="subscriptions" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/renewals" ? (
+            <AdminLifecycleSectionView mode="renewals" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/expiring-services" ? (
+            <AdminLifecycleSectionView mode="expiring" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/suspended-services" ? (
+            <AdminLifecycleSectionView mode="suspended" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/hourly-lab" ? (
+            <AdminLifecycleSectionView mode="hourly" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname === "/admin/background-jobs" ? (
+            <AdminLifecycleSectionView mode="jobs" onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/pterodactyl/accounts" ? (
             <AdminPterodactylAccountsView onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/pterodactyl/sync" ? (

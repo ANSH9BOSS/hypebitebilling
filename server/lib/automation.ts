@@ -5,11 +5,17 @@ import { generateId } from "./security.ts"
 export interface AutomationSettings {
   renewalInvoiceLeadDays: number
   renewalReminderDays: number[]
+  renewalReminderHours: number[]
   renewalGraceHours: number
   renewalRetryHours: number
   renewalMaxRetries: number
   autoSuspendEnabled: boolean
   dataRetentionDays: number
+  autoDeleteEnabled: boolean
+  automationPaused: boolean
+  walletMinDepositPaise: number
+  walletMaxDepositPaise: number
+  hourlyMaxHours: number
   provisioningMaxAttempts: number
   provisioningBackoffBaseSec: number
   checkoutCapacityReserveMinutes: number
@@ -24,16 +30,22 @@ export interface AutomationSettings {
 export const DEFAULT_AUTOMATION_SETTINGS: AutomationSettings = {
   renewalInvoiceLeadDays: 7,
   renewalReminderDays: [7, 3, 1],
+  renewalReminderHours: [24, 6, 1],
   renewalGraceHours: 72,
   renewalRetryHours: 24,
   renewalMaxRetries: 3,
   autoSuspendEnabled: true,
   dataRetentionDays: 14,
+  autoDeleteEnabled: false,
+  automationPaused: false,
+  walletMinDepositPaise: 5000,
+  walletMaxDepositPaise: 5000000,
+  hourlyMaxHours: 72,
   provisioningMaxAttempts: 5,
   provisioningBackoffBaseSec: 30,
   checkoutCapacityReserveMinutes: 10,
   capacityLowThresholdPct: 85,
-  hourlyReminderMinutes: [60, 15],
+  hourlyReminderMinutes: [30, 15, 5, 1],
   hourlyDataRetentionHours: 24,
   hourlyAutoSuspendEnabled: true,
   maintenanceAutoPauseSales: true,
@@ -112,18 +124,26 @@ function mapSettingsRow(row: Record<string, unknown>): AutomationSettings {
     renewalReminderDays: Array.isArray(row.renewal_reminder_days)
       ? (row.renewal_reminder_days as unknown[]).map(Number).filter((n) => Number.isFinite(n) && n >= 0)
       : [7, 3, 1],
+    renewalReminderHours: Array.isArray(row.renewal_reminder_hours)
+      ? (row.renewal_reminder_hours as unknown[]).map(Number).filter((n) => Number.isFinite(n) && n > 0)
+      : [24, 6, 1],
     renewalGraceHours: Number(row.renewal_grace_hours ?? 72),
     renewalRetryHours: Number(row.renewal_retry_hours ?? 24),
     renewalMaxRetries: Number(row.renewal_max_retries ?? 3),
     autoSuspendEnabled: row.auto_suspend_enabled !== false,
     dataRetentionDays: Number(row.data_retention_days ?? 14),
+    autoDeleteEnabled: row.auto_delete_enabled === true,
+    automationPaused: row.automation_paused === true,
+    walletMinDepositPaise: Number(row.wallet_min_deposit_paise ?? 5000),
+    walletMaxDepositPaise: Number(row.wallet_max_deposit_paise ?? 5000000),
+    hourlyMaxHours: Number(row.hourly_max_hours ?? 72),
     provisioningMaxAttempts: Number(row.provisioning_max_attempts ?? 5),
     provisioningBackoffBaseSec: Number(row.provisioning_backoff_base_sec ?? 30),
     checkoutCapacityReserveMinutes: Number(row.checkout_capacity_reserve_minutes ?? 10),
     capacityLowThresholdPct: Number(row.capacity_low_threshold_pct ?? 85),
     hourlyReminderMinutes: Array.isArray(row.hourly_reminder_minutes)
       ? (row.hourly_reminder_minutes as unknown[]).map(Number).filter((n) => Number.isFinite(n) && n > 0)
-      : [60, 15],
+      : [30, 15, 5, 1],
     hourlyDataRetentionHours: Number(row.hourly_data_retention_hours ?? 24),
     hourlyAutoSuspendEnabled: row.hourly_auto_suspend_enabled !== false,
     maintenanceAutoPauseSales: row.maintenance_auto_pause_sales !== false,
@@ -220,10 +240,13 @@ export async function debitWalletForInvoice(
   if (!Number.isInteger(params.amountPaise) || params.amountPaise <= 0) {
     return { ok: false, reason: "Invalid debit amount." }
   }
-  const { rows: wRows } = await client.query<{ balance_paise: string }>(
-    `SELECT "balance_paise"::text FROM "user_wallets" WHERE "user_id" = $1 FOR UPDATE`,
+  const { rows: wRows } = await client.query<{ balance_paise: string; frozen?: boolean }>(
+    `SELECT "balance_paise"::text, "frozen" FROM "user_wallets" WHERE "user_id" = $1 FOR UPDATE`,
     [params.userId]
   )
+  if (wRows[0]?.frozen) {
+    return { ok: false, reason: "Wallet is frozen." }
+  }
   const current = Number(wRows[0]?.balance_paise ?? 0)
   if (!wRows[0] || current < params.amountPaise) {
     return { ok: false, reason: "Insufficient wallet balance." }
@@ -234,12 +257,82 @@ export async function debitWalletForInvoice(
     [params.userId, next]
   )
   const txId = generateId()
+  const receiptNumber = `WR-${txId.slice(0, 8).toUpperCase()}`
   await client.query(
-    `INSERT INTO "wallet_transactions" ("id","user_id","amount_paise","kind","reference_id","description","balance_after_paise")
-     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    [txId, params.userId, -params.amountPaise, params.kind, params.invoiceId, params.description, next]
+    `INSERT INTO "wallet_transactions" ("id","user_id","amount_paise","kind","reference_id","description","balance_after_paise","receipt_number")
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [txId, params.userId, -params.amountPaise, params.kind, params.invoiceId, params.description, next, receiptNumber]
   )
   return { ok: true, balanceAfterPaise: next, transactionId: txId }
+}
+
+/**
+ * Atomic idempotent wallet credit using SELECT ... FOR UPDATE.
+ * Uses unique (kind, reference_id) to guarantee duplicate webhooks never double-credit.
+ */
+export async function creditWallet(
+  client: pg.PoolClient,
+  params: {
+    userId: string
+    amountPaise: number
+    kind: "deposit" | "credit" | "promo_credit" | "refund" | "adjustment"
+    referenceId?: string | null
+    description: string
+    actorUserId?: string | null
+    reason?: string | null
+  }
+): Promise<{ ok: true; balanceAfterPaise: number; transactionId: string; duplicate: boolean }> {
+  if (!Number.isInteger(params.amountPaise) || params.amountPaise <= 0) {
+    throw new Error("Credit amount must be a positive integer in paise.")
+  }
+  if (params.referenceId) {
+    const existing = await client.query<{ id: string; balance_after_paise: string }>(
+      `SELECT "id","balance_after_paise"::text FROM "wallet_transactions" WHERE "kind" = $1 AND "reference_id" = $2 LIMIT 1`,
+      [params.kind, params.referenceId]
+    )
+    if (existing.rows[0]) {
+      return {
+        ok: true,
+        balanceAfterPaise: Number(existing.rows[0].balance_after_paise),
+        transactionId: existing.rows[0].id,
+        duplicate: true,
+      }
+    }
+  }
+  await client.query(
+    `INSERT INTO "user_wallets" ("user_id","balance_paise") VALUES ($1, 0) ON CONFLICT ("user_id") DO NOTHING`,
+    [params.userId]
+  )
+  const { rows: wRows } = await client.query<{ balance_paise: string }>(
+    `SELECT "balance_paise"::text FROM "user_wallets" WHERE "user_id" = $1 FOR UPDATE`,
+    [params.userId]
+  )
+  const next = Number(wRows[0]?.balance_paise ?? 0) + params.amountPaise
+  await client.query(
+    `UPDATE "user_wallets" SET "balance_paise" = $2, "updated_at" = now() WHERE "user_id" = $1`,
+    [params.userId, next]
+  )
+  const txId = generateId()
+  const receiptNumber = `WR-${txId.slice(0, 8).toUpperCase()}`
+  await client.query(
+    `INSERT INTO "wallet_transactions" (
+       "id","user_id","amount_paise","kind","reference_id","description",
+       "balance_after_paise","actor_user_id","reason","receipt_number"
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [
+      txId,
+      params.userId,
+      params.amountPaise,
+      params.kind,
+      params.referenceId ?? null,
+      params.description,
+      next,
+      params.actorUserId ?? null,
+      params.reason ?? null,
+      receiptNumber,
+    ]
+  )
+  return { ok: true, balanceAfterPaise: next, transactionId: txId, duplicate: false }
 }
 
 /**

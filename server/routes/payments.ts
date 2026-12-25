@@ -4,6 +4,7 @@ import { z } from "zod"
 import { config } from "../config.ts"
 import { getPool, withTransaction } from "../db/pool.ts"
 import { addBillingCycle } from "../jobs/renewal-scheduler.ts"
+import { creditWallet } from "../lib/automation.ts"
 import { canAutoReactivateOnPayment } from "../lib/pterodactyl-client.ts"
 import {
   createCashfreeOrder,
@@ -287,7 +288,16 @@ export async function applyVerifiedCashfreePayment(input: {
         service_id: string | null
         selection_json: { hours?: number } | null
       }>(`SELECT "invoice_kind", "service_id", "selection_json" FROM "invoices" WHERE "id" = $1 LIMIT 1`, [inv.id])
-      if (invMeta[0]?.invoice_kind === "hourly_extension" && invMeta[0].service_id) {
+      if (invMeta[0]?.invoice_kind === "wallet_deposit") {
+        // Atomic idempotent wallet deposit — NEVER triggers provisioning, duplicate webhooks cannot double-credit
+        await creditWallet(client, {
+          userId: inv.user_id,
+          amountPaise: inv.amount_due_paise,
+          kind: "deposit",
+          referenceId: inv.id,
+          description: `Wallet deposit via Cashfree (${inv.invoice_number})`,
+        })
+      } else if (invMeta[0]?.invoice_kind === "hourly_extension" && invMeta[0].service_id) {
         const extHours = Math.max(1, Math.min(24, Number(invMeta[0].selection_json?.hours ?? 1)))
         const { rows: hRows } = await client.query<{
           id: string
@@ -310,6 +320,8 @@ export async function applyVerifiedCashfreePayment(input: {
                  "billing_status" = 'paid',
                  "status" = 'active',
                  "lifecycle_state" = 'active',
+                 "data_retention_state" = 'active',
+                 "retention_ends_at" = NULL,
                  "suspension_reason_type" = 'none',
                  "hourly_reminder_sent_keys" = '{}'::text[],
                  "updated_at" = now()
@@ -355,6 +367,9 @@ export async function applyVerifiedCashfreePayment(input: {
                    "billing_status" = 'paid',
                    "status" = CASE WHEN $3 THEN 'active' ELSE "status" END,
                    "lifecycle_state" = CASE WHEN $3 THEN 'active' ELSE "lifecycle_state" END,
+                   "data_retention_state" = CASE WHEN $3 THEN 'active' ELSE "data_retention_state" END,
+                   "retention_ends_at" = CASE WHEN $3 THEN NULL ELSE "retention_ends_at" END,
+                   "renewal_retry_count" = 0,
                    "suspension_reason_type" = CASE WHEN $3 THEN 'none' ELSE "suspension_reason_type" END,
                    "renewal_reminder_sent_keys" = '{}'::text[],
                    "updated_at" = now()

@@ -23,6 +23,15 @@ export async function runServerSyncSweep(): Promise<{
 }> {
   const startedAt = Date.now()
   const settings = await getAutomationSettings(getPool())
+  if (settings.automationPaused) {
+    await recordWorkerHeartbeat("server_sync", {
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      processed: 0,
+      meta: { paused: true },
+    })
+    return { expiredHourly: 0, hourlyRemindersSent: 0, discrepanciesFound: 0, scheduledCancelsApplied: 0 }
+  }
   let expiredHourly = 0
   let hourlyRemindersSent = 0
   let discrepanciesFound = 0
@@ -121,10 +130,13 @@ export async function runServerSyncSweep(): Promise<{
          SET "status" = 'suspended',
              "billing_status" = 'expired',
              "runtime_status" = 'suspended',
+             "lifecycle_state" = 'suspended',
+             "data_retention_state" = 'suspended',
+             "retention_ends_at" = now() + ($2::int * interval '1 hour'),
              "suspension_reason_type" = 'hourly_expired',
              "updated_at" = now()
          WHERE "id" = $1`,
-        [s.id]
+        [s.id, settings.hourlyDataRetentionHours]
       )
       await client.query(
         `INSERT INTO "service_activity_logs" ("id","service_id","user_id","action","summary")

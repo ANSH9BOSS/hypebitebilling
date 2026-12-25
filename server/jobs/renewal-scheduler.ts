@@ -32,6 +32,15 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
   let remindersSent = 0
 
   const settings = await getAutomationSettings(getPool())
+  if (settings.automationPaused) {
+    await recordWorkerHeartbeat("renewal_scheduler", {
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      processed: 0,
+      meta: { paused: true },
+    })
+    return { invoicesCreated: 0, suspendedCount: 0, walletPaidCount: 0, remindersSent: 0 }
+  }
   const leadDays = settings.renewalInvoiceLeadDays
   const graceHours = settings.renewalGraceHours
 
@@ -298,8 +307,15 @@ export async function runRenewalSchedulerSweep(): Promise<{ invoicesCreated: num
     const out: string[] = []
     for (const s of rows) {
       await client.query(
-        `UPDATE "services" SET "status" = 'suspended', "lifecycle_state" = 'suspended', "suspension_reason_type" = 'billing', "updated_at" = now() WHERE "id" = $1`,
-        [s.id]
+        `UPDATE "services"
+         SET "status" = 'suspended',
+             "lifecycle_state" = 'suspended',
+             "data_retention_state" = 'suspended',
+             "retention_ends_at" = now() + ($2::int * interval '1 day'),
+             "suspension_reason_type" = 'billing',
+             "updated_at" = now()
+         WHERE "id" = $1`,
+        [s.id, settings.dataRetentionDays]
       )
       if (s.pterodactyl_server_id && config.PROVISIONING_ENABLED) {
         await client.query(

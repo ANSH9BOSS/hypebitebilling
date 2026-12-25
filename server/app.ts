@@ -21,6 +21,7 @@ import { adminAutomationCenterRouter, customerAutomationRouter } from "./routes/
 import { adminMappingsRouter, publicMappingsRouter } from "./routes/deployment-mappings.ts"
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
+import { lifecycleAdminRouter, walletAdminRouter, walletCustomerRouter } from "./routes/lifecycle-wallet.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
 import { emailOtpRouter } from "./routes/email-otp.ts"
 import { adminPoliciesRouter, publicPoliciesRouter } from "./routes/policies.ts"
@@ -166,6 +167,9 @@ export function createApp() {
   app.use("/api/admin/mappings", adminMappingsRouter)
   app.use("/api/admin/pterodactyl", pterodactylAdminRouter)
   app.use("/api/pterodactyl", pterodactylCustomerRouter)
+  app.use("/api/admin/wallet", walletAdminRouter)
+  app.use("/api/admin/lifecycle", lifecycleAdminRouter)
+  app.use("/api", walletCustomerRouter)
   app.use("/api", customerAutomationRouter)
   app.use("/api/admin", adminSelectorsRouter)
   app.use("/api/admin", adminCustomerMgmtRouter)

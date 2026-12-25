@@ -124,11 +124,17 @@ adminAutomationCenterRouter.get("/", async (_req, res) => {
 const settingsSchema = z.object({
   renewalInvoiceLeadDays: z.number().int().min(1).max(30),
   renewalReminderDays: z.array(z.number().int().min(0).max(30)).max(8),
+  renewalReminderHours: z.array(z.number().int().min(1).max(72)).max(6).optional(),
   renewalGraceHours: z.number().int().min(0).max(720),
   renewalRetryHours: z.number().int().min(1).max(168),
   renewalMaxRetries: z.number().int().min(0).max(10),
   autoSuspendEnabled: z.boolean(),
   dataRetentionDays: z.number().int().min(1).max(365),
+  autoDeleteEnabled: z.boolean().optional(),
+  automationPaused: z.boolean().optional(),
+  walletMinDepositPaise: z.number().int().min(100).max(100_000_00).optional(),
+  walletMaxDepositPaise: z.number().int().min(1000).max(500_000_00).optional(),
+  hourlyMaxHours: z.number().int().min(1).max(720).optional(),
   provisioningMaxAttempts: z.number().int().min(1).max(15),
   provisioningBackoffBaseSec: z.number().int().min(10).max(600),
   checkoutCapacityReserveMinutes: z.number().int().min(0).max(60),
@@ -151,24 +157,32 @@ adminAutomationCenterRouter.put("/settings", async (req, res) => {
   }
   const d = parsed.data
   const ctx = req.authCtx!
+  const current = await getAutomationSettings(getPool())
   await getPool().query(
     `INSERT INTO "automation_settings" (
-       "id","renewal_invoice_lead_days","renewal_reminder_days","renewal_grace_hours",
+       "id","renewal_invoice_lead_days","renewal_reminder_days","renewal_reminder_hours","renewal_grace_hours",
        "renewal_retry_hours","renewal_max_retries","auto_suspend_enabled","data_retention_days",
+       "auto_delete_enabled","automation_paused","wallet_min_deposit_paise","wallet_max_deposit_paise","hourly_max_hours",
        "provisioning_max_attempts","provisioning_backoff_base_sec","checkout_capacity_reserve_minutes",
        "capacity_low_threshold_pct","hourly_reminder_minutes","hourly_data_retention_hours",
        "hourly_auto_suspend_enabled","maintenance_auto_pause_sales","updated_by_user_id","updated_at"
      ) VALUES (
-       'default',$1,$2::int[],$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::int[],$13,$14,$15,$16,now()
+       'default',$1,$2::int[],$3::int[],$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::int[],$19,$20,$21,$22,now()
      )
      ON CONFLICT ("id") DO UPDATE SET
        "renewal_invoice_lead_days" = EXCLUDED."renewal_invoice_lead_days",
        "renewal_reminder_days" = EXCLUDED."renewal_reminder_days",
+       "renewal_reminder_hours" = EXCLUDED."renewal_reminder_hours",
        "renewal_grace_hours" = EXCLUDED."renewal_grace_hours",
        "renewal_retry_hours" = EXCLUDED."renewal_retry_hours",
        "renewal_max_retries" = EXCLUDED."renewal_max_retries",
        "auto_suspend_enabled" = EXCLUDED."auto_suspend_enabled",
        "data_retention_days" = EXCLUDED."data_retention_days",
+       "auto_delete_enabled" = EXCLUDED."auto_delete_enabled",
+       "automation_paused" = EXCLUDED."automation_paused",
+       "wallet_min_deposit_paise" = EXCLUDED."wallet_min_deposit_paise",
+       "wallet_max_deposit_paise" = EXCLUDED."wallet_max_deposit_paise",
+       "hourly_max_hours" = EXCLUDED."hourly_max_hours",
        "provisioning_max_attempts" = EXCLUDED."provisioning_max_attempts",
        "provisioning_backoff_base_sec" = EXCLUDED."provisioning_backoff_base_sec",
        "checkout_capacity_reserve_minutes" = EXCLUDED."checkout_capacity_reserve_minutes",
@@ -182,11 +196,17 @@ adminAutomationCenterRouter.put("/settings", async (req, res) => {
     [
       d.renewalInvoiceLeadDays,
       d.renewalReminderDays,
+      d.renewalReminderHours ?? current.renewalReminderHours,
       d.renewalGraceHours,
       d.renewalRetryHours,
       d.renewalMaxRetries,
       d.autoSuspendEnabled,
       d.dataRetentionDays,
+      d.autoDeleteEnabled ?? current.autoDeleteEnabled,
+      d.automationPaused ?? current.automationPaused,
+      d.walletMinDepositPaise ?? current.walletMinDepositPaise,
+      d.walletMaxDepositPaise ?? current.walletMaxDepositPaise,
+      d.hourlyMaxHours ?? current.hourlyMaxHours,
       d.provisioningMaxAttempts,
       d.provisioningBackoffBaseSec,
       d.checkoutCapacityReserveMinutes,
