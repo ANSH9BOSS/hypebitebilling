@@ -49,6 +49,8 @@ import {
   AdminSectionManager,
 } from "./cms-catalog-views"
 import { AdminLocationsManager, AdminLogsManager } from "./locations-logging-views"
+import { AdminCustomersManager } from "./customers-views"
+import { AdminTicketsManager } from "./tickets-views"
 
 interface NavItem {
   label: string
@@ -74,6 +76,9 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Customers",
     items: [
       { label: "All Customers", to: "/admin/customers", icon: Users },
+      { label: "Invite Customer", to: "/admin/customers/create", icon: Users },
+      { label: "Suspended", to: "/admin/suspended", icon: Lock },
+      { label: "Deletions", to: "/admin/deletion-requests", icon: Users },
       { label: "Owner Accounts", to: "/admin/owners", icon: Shield },
     ],
   },
@@ -132,7 +137,11 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: "Support",
     items: [
-      { label: "Tickets", to: "/admin/tickets", icon: Ticket },
+      { label: "Inbox", to: "/admin/tickets/inbox", icon: Ticket },
+      { label: "Departments", to: "/admin/tickets/departments", icon: Layers },
+      { label: "Templates", to: "/admin/tickets/templates", icon: FileText },
+      { label: "Automation", to: "/admin/tickets/automation", icon: RefreshCw },
+      { label: "Analytics", to: "/admin/tickets/analytics", icon: BarChart3 },
     ],
   },
   {
@@ -301,6 +310,8 @@ export default function AdminApp({
     if (pathname.startsWith("/admin/website")) return `/api/admin/website`
     if (pathname.startsWith("/admin/locations")) return `/api/admin/locations`
     if (pathname.startsWith("/admin/logs") || pathname === "/admin/alerts") return `/api/admin/logs`
+    if (pathname.startsWith("/admin/customers") || pathname === "/admin/owners" || pathname === "/admin/suspended" || pathname === "/admin/deletion-requests") return `/api/admin/customers`
+    if (pathname.startsWith("/admin/tickets")) return `/api/admin/tickets`
     const map: Record<string, string> = {
       "/admin/activity": "/api/admin/activity",
       "/admin/owners": "/api/admin/owners",
@@ -726,6 +737,14 @@ export default function AdminApp({
             <AdminLocationsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname.startsWith("/admin/logs") || pathname === "/admin/alerts" ? (
             <AdminLogsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname.startsWith("/admin/customers") ||
+            pathname === "/admin/owners" ||
+            pathname === "/admin/owners/invite" ||
+            pathname === "/admin/suspended" ||
+            pathname === "/admin/deletion-requests" ? (
+            <AdminCustomersManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
+          ) : pathname.startsWith("/admin/tickets") ? (
+            <AdminTicketsManager pathname={pathname} onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/hero" ? (
             <AdminHeroEditor onNotify={(m, isErr) => (isErr ? setError(m) : setNotice(m))} />
           ) : pathname === "/admin/website/announcements" ? (

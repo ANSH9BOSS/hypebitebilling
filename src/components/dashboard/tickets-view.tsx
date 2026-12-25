@@ -95,6 +95,24 @@ export function TicketsView({
 
   // Reply form
   const [replyBody, setReplyBody] = React.useState("")
+  const [ratingVal, setRatingVal] = React.useState(5)
+  const [ratingText, setRatingText] = React.useState("")
+  const [ratingDone, setRatingDone] = React.useState(false)
+
+  // Live SSE incoming messages (strictly excludes internal Owner notes on backend!)
+  React.useEffect(() => {
+    if (!selectedTicketId || !user) return
+    const es = new EventSource(`/api/tickets/${encodeURIComponent(selectedTicketId)}/stream`, {
+      withCredentials: true,
+    })
+    es.addEventListener("message", (ev) => {
+      try {
+        const msg = JSON.parse((ev as MessageEvent).data) as TicketMessage
+        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
+      } catch {}
+    })
+    return () => es.close()
+  }, [selectedTicketId, user])
 
   const load = React.useCallback(async () => {
     setLoading(true)
@@ -169,9 +187,10 @@ export function TicketsView({
     setBusy(true)
     setNotice(null)
     try {
+      const clientMsgId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
       const res = await apiJson<{ ok?: boolean; error?: string }>(
-        `/api/tickets/${encodeURIComponent(detail.id)}/replies`,
-        { method: "POST", body: JSON.stringify({ body: replyBody.trim() }) }
+        `/api/tickets/${encodeURIComponent(detail.id)}/messages`,
+        { method: "POST", body: JSON.stringify({ body: replyBody.trim(), clientMsgId }) }
       )
       if (!res.ok) {
         setNotice(res.data?.error ?? "Could not post reply.")
@@ -214,7 +233,7 @@ export function TicketsView({
         subtitle={detail ? `${detail.ticketNumber} · ${detail.department} · ${statusLabel(detail.status)}` : undefined}
         onSignOut={onSignOut}
         actions={
-          detail && detail.status !== "closed" ? (
+          detail && !["closed", "archived"].includes(detail.status) ? (
             <button
               type="button"
               disabled={busy}
@@ -222,6 +241,15 @@ export function TicketsView({
               className="inline-flex h-10 items-center rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-silver/45 disabled:opacity-50"
             >
               Close ticket
+            </button>
+          ) : detail ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => { setBusy(true); await apiJson(`/api/tickets/${encodeURIComponent(detail.id)}/reopen`, { method: "POST" }); await load(); setBusy(false) }}
+              className="inline-flex h-10 items-center rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+            >
+              Reopen ticket
             </button>
           ) : undefined
         }
@@ -283,11 +311,11 @@ export function TicketsView({
               />
               <div className="mt-3 flex items-center justify-between gap-3">
                 <span className="text-xs text-muted-foreground">
-                  {detail.status === "closed" ? "Replying will reopen this ticket." : "We'll notify you by email and Discord when support replies."}
+                  {detail.status === "closed" ? "Reopen this ticket above to continue replying." : "Live updates active · notified by email & Discord."}
                 </span>
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || detail.status === "closed"}
                   className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground disabled:opacity-50"
                 >
                   {busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
@@ -295,6 +323,32 @@ export function TicketsView({
                 </button>
               </div>
             </form>
+
+            {["resolved", "closed"].includes(detail.status) && !ratingDone && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  const r = await apiJson(`/api/tickets/${encodeURIComponent(detail.id)}/rating`, {
+                    method: "POST",
+                    body: JSON.stringify({ rating: ratingVal, resolved: true, feedback: ratingText }),
+                  })
+                  if (r.ok || r.status === 409) {
+                    setRatingDone(true)
+                    setNotice("Thanks for rating our support.")
+                  }
+                }}
+                className="rounded-2xl border border-border bg-card p-5 space-y-3 text-xs"
+              >
+                <p className="text-sm font-semibold text-foreground">Rate your support experience</p>
+                <div className="flex gap-2">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button key={n} type="button" onClick={() => setRatingVal(n)} className={`rounded-lg border px-3 py-1.5 font-semibold ${ratingVal >= n ? "border-warning bg-warning/15 text-warning" : "border-border text-muted-foreground"}`}>{n}★</button>
+                  ))}
+                </div>
+                <input value={ratingText} onChange={(e) => setRatingText(e.target.value)} placeholder="Optional feedback…" className="h-9 w-full rounded-xl border border-input bg-background px-3" />
+                <button type="submit" className="h-9 rounded-xl bg-primary px-4 font-semibold text-primary-foreground">Submit rating</button>
+              </form>
+            )}
           </div>
         )}
       </DashboardShell>

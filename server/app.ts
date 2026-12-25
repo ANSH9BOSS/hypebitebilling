@@ -14,6 +14,8 @@ import { adminRouter } from "./routes/admin.ts"
 import { apiV1Router } from "./routes/api-v1.ts"
 import { adminCmsCatalogRouter, publicCmsRouter } from "./routes/cms-catalog.ts"
 import { adminLocationsLoggingRouter, publicLocationsRouter } from "./routes/locations-logging.ts"
+import { adminCustomerMgmtRouter } from "./routes/customer-mgmt.ts"
+import { adminSupportRouter, customerSupportRouter, notificationsRouter } from "./routes/support-system.ts"
 import { customerExtRouter } from "./routes/customer-extensions.ts"
 import { dashboardRouter } from "./routes/dashboard.ts"
 import { discordCallbackHandler, discordRouter } from "./routes/discord.ts"
@@ -129,17 +131,24 @@ export function createApp() {
   // Better Auth catch-all MUST be mounted before global express.json()
   app.all("/api/auth/*", toNodeHandler(auth))
 
+  // Scoped attachment upload parser (5 MB max decoded) before 64kb global JSON cap
+  app.use("/api/tickets/:id/attachments", express.json({ limit: "8mb" }))
+
   // Strict JSON body size cap for all remaining API routes
   app.use("/api", express.json({ limit: "64kb" }))
 
   app.use("/api/account", accountRouter)
   app.use("/api/account", profileRouter)
   app.use("/api/storefront", storefrontRouter)
+  app.use("/api/notifications", notificationsRouter)
+  app.use("/api/tickets", customerSupportRouter)
   app.use("/api", apiV1Router)
   app.use("/api", paymentsRouter)
   app.use("/api", customerExtRouter)
   app.use("/api", serviceMgmtRouter)
   app.use("/api", dashboardRouter)
+  app.use("/api/admin/tickets", adminSupportRouter)
+  app.use("/api/admin", adminCustomerMgmtRouter)
   app.use("/api/admin", adminLocationsLoggingRouter)
   app.use("/api/admin", adminCmsCatalogRouter)
   app.use("/api/admin", adminRouter)

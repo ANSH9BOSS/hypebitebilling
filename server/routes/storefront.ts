@@ -14,6 +14,7 @@ import { requireAuth, requireOnboardingComplete } from "../middleware/auth.ts"
 import { enqueueNotification } from "../notifications/outbox.ts"
 import { loadUserProfile, toBillingSnapshot } from "./profile.ts"
 import { checkLocationAvailabilityForOrder } from "./locations-logging.ts"
+import { getUserRestrictions } from "./customer-mgmt.ts"
 import type {
   HostingLocation,
   InvoiceLineItem,
@@ -233,6 +234,15 @@ storefrontRouter.post("/invoices", invoiceCreateLimiter, requireOnboardingComple
       error: "The plan price has changed since your quote loaded. Review the updated total before continuing.",
       code: "PRICE_CHANGED",
       quote: computed.quote,
+    })
+    return
+  }
+
+  const restrictions = await getUserRestrictions(ctx.user.id)
+  if (restrictions.blockPurchases) {
+    res.status(403).json({
+      error: restrictions.customerMessage || "New purchases are currently restricted on your account.",
+      code: "ACCOUNT_RESTRICTED",
     })
     return
   }

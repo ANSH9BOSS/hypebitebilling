@@ -1,4 +1,5 @@
 import {
+  Bell,
   FileText,
   LayoutDashboard,
   LifeBuoy,
@@ -14,7 +15,94 @@ import {
   X,
 } from "lucide-react"
 import * as React from "react"
+import { apiJson } from "../../lib/auth-client"
 import { RouteLink } from "../../router"
+
+function NotificationBell({ enabled }: { enabled: boolean }) {
+  const [open, setOpen] = React.useState(false)
+  const [unread, setUnread] = React.useState(0)
+  const [items, setItems] = React.useState<Array<{ id: string; title: string; body: string; href: string; read_at: string | null; created_at: string }>>([])
+
+  const load = React.useCallback(async () => {
+    const r = await apiJson<{ items: typeof items; unreadCount: number }>("/api/notifications")
+    if (r.ok) {
+      setItems(r.data.items ?? [])
+      setUnread(Number(r.data.unreadCount ?? 0))
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!enabled) return
+    void load()
+    const es = new EventSource("/api/notifications/stream", { withCredentials: true })
+    es.addEventListener("notification", (ev) => {
+      try {
+        const n = JSON.parse((ev as MessageEvent).data)
+        setItems((prev) => [n, ...prev].slice(0, 30))
+        setUnread((c) => c + 1)
+      } catch {}
+    })
+    return () => es.close()
+  }, [enabled, load])
+
+  if (!enabled) return null
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => { setOpen((v) => !v); if (!open) void load() }}
+        aria-label="Notifications"
+        className="relative inline-flex size-10 items-center justify-center rounded-xl border border-border bg-card text-foreground hover:border-silver/45"
+      >
+        <Bell className="size-4" aria-hidden="true" />
+        {unread > 0 && (
+          <span className="absolute -right-1 -top-1 flex min-w-4 h-4 items-center justify-center rounded-full bg-warning px-1 text-[10px] font-bold text-black">
+            {unread > 9 ? "9+" : unread}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="absolute right-0 z-40 mt-2 w-80 max-w-[90vw] rounded-2xl border border-border bg-card p-3 shadow-2xl">
+          <div className="mb-2 flex items-center justify-between px-1 text-xs">
+            <strong className="text-foreground">Notifications ({unread})</strong>
+            {unread > 0 && (
+              <button
+                type="button"
+                onClick={async () => { await apiJson("/api/notifications/read-all", { method: "POST" }); setUnread(0); void load() }}
+                className="text-[11px] text-silver hover:text-foreground"
+              >
+                Mark all read
+              </button>
+            )}
+          </div>
+          <div className="max-h-72 overflow-y-auto divide-y divide-border text-xs">
+            {items.length === 0 ? (
+              <p className="py-6 text-center text-muted-foreground">No notifications yet.</p>
+            ) : (
+              items.slice(0, 12).map((n) => (
+                <RouteLink
+                  key={n.id}
+                  to={n.href || "/dashboard"}
+                  onClick={() => {
+                    setOpen(false)
+                    if (!n.read_at) {
+                      void apiJson(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: "POST" })
+                      setUnread((c) => Math.max(0, c - 1))
+                    }
+                  }}
+                  className={`block py-2.5 px-1.5 rounded-lg hover:bg-surface-subtle ${n.read_at ? "opacity-70" : ""}`}
+                >
+                  <p className="font-semibold text-foreground">{n.title}</p>
+                  <p className="text-[11px] text-muted-foreground line-clamp-2">{n.body}</p>
+                </RouteLink>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
 
 export interface DashboardShellUser {
   id: string
@@ -285,7 +373,10 @@ export function DashboardShell({
                 )}
                 {subtitle && <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>}
               </div>
-              {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <NotificationBell enabled={Boolean(user)} />
+                {actions}
+              </div>
             </div>
           )}
           {children}

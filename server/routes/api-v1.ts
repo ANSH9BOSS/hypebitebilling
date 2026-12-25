@@ -17,6 +17,7 @@ import {
   loadUserProfile,
   toBillingSnapshot,
 } from "./profile.ts"
+import { getUserRestrictions } from "./customer-mgmt.ts"
 import type { HostingLocation, InvoiceLineItem, OrderSelection } from "../../src/api/types.ts"
 
 export const apiV1Router = Router()
@@ -630,6 +631,15 @@ apiV1Router.post("/invoices", invoiceLimiter, requireOnboardingComplete, async (
     res.status(400).json({
       error: "A valid Idempotency-Key header (8-128 chars) is required.",
       code: "IDEMPOTENCY_KEY_REQUIRED",
+    })
+    return
+  }
+
+  const restrictions = await getUserRestrictions(ctx.user.id)
+  if (restrictions.blockPurchases) {
+    res.status(403).json({
+      error: restrictions.customerMessage || "New purchases are currently restricted on your account.",
+      code: "ACCOUNT_RESTRICTED",
     })
     return
   }
