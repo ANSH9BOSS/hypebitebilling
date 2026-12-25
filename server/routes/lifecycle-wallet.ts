@@ -97,58 +97,63 @@ walletCustomerRouter.post(
   requireOnboardingComplete,
   pgRateLimit({ name: "wallet_deposit", windowSeconds: 60, max: 12 }),
   async (req, res) => {
-    const settings = await getAutomationSettings(getPool())
-    const parsed = z.object({ amountPaise: z.number().int() }).safeParse(req.body ?? {})
-    if (!parsed.success) {
-      res.status(400).json({ error: "Enter a valid INR deposit amount." })
-      return
-    }
-    const amt = parsed.data.amountPaise
-    if (amt < settings.walletMinDepositPaise || amt > settings.walletMaxDepositPaise) {
-      res.status(400).json({
-        error: `Deposit must be between ${fmtInr(settings.walletMinDepositPaise)} and ${fmtInr(settings.walletMaxDepositPaise)}.`,
-      })
-      return
-    }
-    const ctx = req.authCtx!
-    const pool = getPool()
-    const { rows: wRows } = await pool.query<{ frozen: boolean }>(`SELECT "frozen" FROM "user_wallets" WHERE "user_id" = $1 LIMIT 1`, [ctx.user.id])
-    if (wRows[0]?.frozen) {
-      res.status(403).json({ error: "Your wallet is currently frozen. Contact support." })
-      return
-    }
+    try {
+      const settings = await getAutomationSettings(getPool())
+      const parsed = z.object({ amountPaise: z.number().int() }).safeParse(req.body ?? {})
+      if (!parsed.success) {
+        res.status(400).json({ error: "Enter a valid INR deposit amount." })
+        return
+      }
+      const amt = parsed.data.amountPaise
+      if (amt < settings.walletMinDepositPaise || amt > settings.walletMaxDepositPaise) {
+        res.status(400).json({
+          error: `Deposit must be between ${fmtInr(settings.walletMinDepositPaise)} and ${fmtInr(settings.walletMaxDepositPaise)}.`,
+        })
+        return
+      }
+      const ctx = req.authCtx!
+      const pool = getPool()
+      const { rows: wRows } = await pool.query<{ frozen: boolean }>(`SELECT "frozen" FROM "user_wallets" WHERE "user_id" = $1 LIMIT 1`, [ctx.user.id])
+      if (wRows[0]?.frozen) {
+        res.status(403).json({ error: "Your wallet is currently frozen. Contact support." })
+        return
+      }
 
-    const seqRes = await pool.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
-    const invoiceId = generateId()
-    const invoiceNumber = `HB-${seqRes.rows[0].num}`
-    const dueAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const seqRes = await pool.query<{ num: string }>(`SELECT nextval('invoice_number_seq')::text AS num`)
+      const invoiceId = generateId()
+      const invoiceNumber = `HB-${seqRes.rows[0].num}`
+      const dueAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
 
-    const { rows } = await pool.query(
-      `INSERT INTO "invoices" (
-         "id","invoice_number","user_id","idempotency_key",
-         "invoice_kind","status","status_label","currency","location",
-         "product_kind","plan_id","plan_name","selection_json","line_items_json",
-         "subtotal_paise","taxes_paise","fees_paise","discount_paise","amount_due_paise",
-         "customer_email","customer_name","due_at"
-       ) VALUES (
-         $1,$2,$3,$4,'wallet_deposit','awaiting_payment','Awaiting payment','INR','Wallet',
-         'wallet','wallet-deposit','HypeBite Wallet Top-up',$5::jsonb,$6::jsonb,
-         $7,0,0,0,$7,$8,$9,$10
-       ) RETURNING "id","invoice_number","amount_due_paise","status"`,
-      [
-        invoiceId,
-        invoiceNumber,
-        ctx.user.id,
-        `wallet-dep:${invoiceId}`,
-        JSON.stringify({ kind: "wallet_deposit", amountPaise: amt }),
-        JSON.stringify([{ description: "HypeBite Wallet Funds", detail: "Credit applied only after verified Cashfree payment", amountPaise: amt }]),
-        amt,
-        ctx.user.email,
-        ctx.user.name,
-        dueAt,
-      ]
-    )
-    res.status(201).json({ ok: true, invoice: rows[0] })
+      const { rows } = await pool.query(
+        `INSERT INTO "invoices" (
+           "id","invoice_number","user_id","idempotency_key",
+           "invoice_kind","status","status_label","currency","location",
+           "product_kind","plan_id","plan_name","selection_json","line_items_json",
+           "subtotal_paise","taxes_paise","fees_paise","discount_paise","amount_due_paise",
+           "customer_email","customer_name","due_at"
+         ) VALUES (
+           $1,$2,$3,$4,'wallet_deposit','awaiting_payment','Awaiting payment','INR','Wallet',
+           'wallet','wallet-deposit','HypeBite Wallet Top-up',$5::jsonb,$6::jsonb,
+           $7,0,0,0,$7,$8,$9,$10
+         ) RETURNING "id","invoice_number","amount_due_paise","status"`,
+        [
+          invoiceId,
+          invoiceNumber,
+          ctx.user.id,
+          `wallet-dep:${invoiceId}`,
+          JSON.stringify({ kind: "wallet_deposit", amountPaise: amt }),
+          JSON.stringify([{ description: "HypeBite Wallet Funds", detail: "Credit applied only after verified Cashfree payment", amountPaise: amt }]),
+          amt,
+          ctx.user.email,
+          ctx.user.name,
+          dueAt,
+        ]
+      )
+      res.status(201).json({ ok: true, invoice: rows[0] })
+    } catch (err) {
+      console.error("[wallet/deposit] Failed:", (err as Error).message)
+      res.status(500).json({ error: "Could not create deposit invoice. Please try again." })
+    }
   }
 )
 
